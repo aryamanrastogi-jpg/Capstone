@@ -124,7 +124,6 @@ moves to a different framework, the services come across unchanged.
 ├── views/
 │   ├── student_home.py         # My Work        (student)
 │   ├── my_questions.py         # My Questions   (student)
-│   ├── my_progress.py          # My Progress    (student)
 │   ├── study_camp.py           # Study Camp     (student)
 │   ├── dashboard.py            # Class Overview (teacher)
 │   ├── create_assessment.py    # (teacher)
@@ -133,16 +132,24 @@ moves to a different framework, the services come across unchanged.
 │   ├── analytics.py            # (teacher)
 │   ├── mock_exam.py            # Mock Exam      (student)
 │   ├── practice_generator.py   # (both)
+│   ├── my_class.py             # My Class       (both)
 │   ├── landing.py              # welcome page with sign-in / sign-up
 │   ├── sign_in.py              # (signed out)
-│   └── profile.py              # (signed in)
+│   ├── profile.py              # (signed in)
+│   ├── change_password.py      # Choose your password (an admin-made teacher's first sign-in)
+│   ├── privacy.py              # Privacy        (both, also signed out)
+│   ├── schools.py              # Schools        (public)
+│   └── admin.py                # Admin          (at /admin with the passkey, not in the menu)
 ├── components/
 │   ├── answer_split.py         # per-question split preview and editor
 │   ├── attempts.py             # renders attempt progress and comparisons
 │   ├── auth_forms.py           # sign-in and create-account forms
+│   ├── school_picker.py        # the school box on sign-up and Profile
 │   ├── report_downloads.py     # CSV / PDF download buttons
 │   ├── guidance.py             # renders Guidance
 │   ├── layout.py               # page header, sidebar, metrics, empty states
+│   ├── charts.py               # one look for every chart in the app
+│   ├── feedback.py             # the survey dialog behind the sidebar's Feedback button
 │   ├── question_set_editor.py  # see, edit and delete a saved question set
 │   ├── question_import.py      # start a question set from an uploaded file
 │   ├── navigation.py           # role-aware st.Page / st.navigation
@@ -151,14 +158,18 @@ moves to a different framework, the services come across unchanged.
 │   ├── assessment.py           # Assessment, Question, AssessmentType, Subject
 │   ├── submission.py           # Submission, SubmissionStatus
 │   ├── grading.py              # GradingResult, ErrorItem, ErrorType, ReviewStatus
+│   ├── ai_grading.py           # the structured output an AI grader must return
 │   ├── attempt.py              # AttemptState, QuestionStanding
 │   ├── guidance.py             # Guidance - how to approach a question
+│   ├── mock_exam.py            # mock exam models: a timed, in-app sitting
 │   ├── study_plan.py           # StudyCamp, StudySession
 │   └── user.py                 # User, Role
 ├── services/
 │   ├── grading_service.py      # rule-based grader, teacher decisions, student-safe view
 │   ├── grading_prompt.py       # versioned AI grading prompt
 │   ├── ai_grading_service.py   # AI provider slot, output validation, fallback
+│   ├── gemini_provider.py      # Google Gemini as a GradingModel for AI grading
+│   ├── llm_service.py          # shared plumbing for the AI hints and practice
 │   ├── grading_evaluation.py   # accuracy metrics against teacher marks
 │   ├── answer_splitter.py      # splits uploaded text into per-question answers
 │   ├── question_import.py      # reads the questions, marks and answers out of a paper
@@ -166,14 +177,21 @@ moves to a different framework, the services come across unchanged.
 │   ├── mock_exam_service.py    # builds, times and marks mock exams
 │   ├── report_service.py       # CSV / PDF reports of approved results
 │   ├── auth_service.py         # sign-in, profile, photo, invite codes
+│   ├── admin_service.py        # admin actions: teacher accounts, invite codes, teachers
+│   ├── roster_service.py       # class rosters: who is in a teacher's class
+│   ├── school_service.py       # the school on a profile, and the list of schools
+│   ├── feedback_service.py     # the in-app survey; signed-in answers go to app_feedback
 │   ├── repository.py           # session-state and Supabase storage behind one API
+│   ├── mappers.py              # translation between the domain models and Supabase rows
 │   ├── analytics_service.py    # all Pandas maths, including the trend analysis
 │   ├── study_camp_service.py   # builds camps from weak topics
 │   ├── assessment_service.py   # storage for everything
 │   ├── document_service.py     # TXT / Word / digital-PDF text extraction
 │   ├── attempt_service.py      # the attempt loop: what is settled, what is left
 │   ├── hint_service.py         # guidance + the escalating hint ladder
+│   ├── ai_hint_service.py      # AI-written hints: approach guidance and the hint ladder
 │   ├── practice_service.py     # template practice generator
+│   ├── ai_practice_service.py  # AI-written practice, aimed at what a student got wrong
 │   ├── state.py                # central session-state initialisation
 │   └── supabase_client.py      # optional Supabase client, demo-mode fallback
 ├── data/
@@ -184,7 +202,7 @@ moves to a different framework, the services come across unchanged.
 ├── docs/                       # deployment, metrics, testing plan, presentation
 ├── scripts/evaluate_grading.py # grading accuracy report
 ├── utils/                      # config and validation
-├── tests/                      # 736 pytest tests
+├── tests/                      # 1036 pytest tests
 ├── CODE_WALKTHROUGH.md         # guided tour of the codebase
 └── README.md
 ```
@@ -251,10 +269,10 @@ with a term of sample data already loaded.
 
 Without `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, the app runs in **demo mode**:
 
-- A **Demo Mode** badge appears in the sidebar with a one-line explanation.
+- The sidebar shows the label **Demo · sample data, not saved**.
 - A synthetic dataset is seeded: 1 teacher, 4 anonymous students, 6 assessments
   across 4 topics, and ~12 weeks of submissions.
-- The **"Signed in as" dropdown** in the sidebar switches between students and the
+- The **"Viewing as" dropdown** in the sidebar switches between students and the
   teacher. This is a demo convenience, **not authentication** — and it is labelled
   as such in the UI. Real sign-in belongs in Supabase Auth, where the role is
   stored server-side and cannot be self-declared.
@@ -413,7 +431,6 @@ A prototype. A privacy notice on every page says what is stored and who can see 
   convenience; real accounts need Supabase and the migrations in
   [docs/deployment.md](docs/deployment.md).
 - **Demo mode does not persist.** Signed-in users are stored in Supabase.
-- **Mock exams are not saved.** They live in the browser session only.
 - **No handwriting or image support.** Scanned pages are detected and rejected with
   an explanation, not guessed at.
 - **Only uploaded files are split per question.** Pasted blocks of text are still

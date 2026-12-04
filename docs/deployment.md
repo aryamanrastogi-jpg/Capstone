@@ -28,8 +28,8 @@ Open **supabase.com -> your project -> SQL Editor -> New query**. For each file 
 ### A3. Migrations, in this order
 
 Run migration 008 in the Supabase SQL editor before deploying the code in this
-repository, and the same for every later one up to 013: the app now reads
-tables and functions from 012 and 013 (teacher accounts made on the Admin page,
+repository, and the same for every later one up to 014: the app now reads
+tables and functions from 012, 013 and 014 (teacher accounts made on the Admin page,
 named classes, schools). Existing deployments apply whichever of these they
 have not had yet, in order. Each file is one transaction, so a failure applies
 nothing.
@@ -49,6 +49,7 @@ nothing.
 | 11 | `db/migrations/011_admin_passkey.sql` | The Admin page opens with `ADMIN_PASSKEY`; its functions run for `service_role` only |
 | 12 | `db/migrations/012_admin_create_teacher.sql` | `admin_make_teacher`: the Admin page creates teacher accounts directly |
 | 13 | `db/migrations/013_classes_and_schools.sql` | Named classes (several per teacher, each with its own code), `profiles.school`, school and year group at sign-up, `my_class()` and `list_schools()`. Existing codes and students move into a "My class" per teacher |
+| 14 | `db/migrations/014_hand_in_teacher_work.sql` | Students hand in work their teacher set from My Work (unmarked, answers frozen); the teacher marks it on Review Grading |
 
 Quick check of what a project has, with the publishable key only (no data is
 read): calling `/rest/v1/rpc/admin_make_teacher` or `/rest/v1/rpc/my_class`

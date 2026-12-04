@@ -479,6 +479,26 @@ def list_submissions_for_review() -> List[Submission]:
     return [s for s in list_submissions() if not s.is_self_study]
 
 
+def handed_in_work(
+    student_id: str, assessment_id: str, submissions: Sequence[Submission]
+) -> Optional[Submission]:
+    """The latest work a student handed in to their teacher for this set, if any.
+
+    Handed-in work is the opposite of self-study: `is_self_study` is False, so it
+    sits in the teacher's Review queue and the teacher's mark is the only one.
+    A Mock Exam sitting is never a hand-in.
+    """
+    mine = [
+        s
+        for s in submissions
+        if s.student_id == student_id
+        and s.assessment_id == assessment_id
+        and not s.is_self_study
+        and not s.is_mock_exam
+    ]
+    return max(mine, key=lambda s: s.submitted_at) if mine else None
+
+
 def get_submission(submission_id: str) -> Optional[Submission]:
     return get_repository().get_submission(submission_id)
 

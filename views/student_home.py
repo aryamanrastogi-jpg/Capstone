@@ -131,6 +131,121 @@ if needs_camp:
 st.divider()
 
 # ---------------------------------------------------------------------------
+# Recent work and its estimates
+# ---------------------------------------------------------------------------
+def recent_work() -> None:
+    """The last five pieces of work: estimates, and the teacher's real marks."""
+    st.header("Your recent work")
+
+    if not my_submissions:
+        empty_state(
+            "You have not added any work yet.",
+            "Add a piece above and you will get an estimate straight away.",
+            icon=":material/inbox:",
+        )
+        return
+
+    recent = sorted(my_submissions, key=lambda s: s.submitted_at, reverse=True)[:5]
+    assessments_by_id = {a.id: a for a in assessments}
+
+    for submission in recent:
+        parent = assessments_by_id.get(submission.assessment_id)
+        if parent is None:
+            continue
+        results = service.list_grading_results(submission_id=submission.id)
+        # Work handed in to the teacher shows no score until the teacher has
+        # decided every question: an AI suggestion they have not checked yet is
+        # not a mark, and this is work the teacher marks.
+        if not submission.is_self_study and not (
+            results and all(r.is_finalised for r in results)
+        ):
+            with st.container(border=True):
+                st.markdown(
+                    f"**{parent.title}** · handed in "
+                    f"{submission.submitted_at.strftime('%d %b %Y')}"
+                )
+                st.caption(
+                    ":material/hourglass_top: Waiting for your teacher to mark it."
+                )
+            continue
+        if not results:
+            continue
+
+        # Flagged results are unscored, so they stay out of the total.
+        scored = [r for r in results if not attempt_service.is_flagged(r)]
+        awarded = sum(r.effective_score for r in scored)
+        available = sum(r.max_marks for r in scored)
+        official = all(r.is_finalised for r in results)
+
+        header = (
+            f"{'Mock exam: ' if submission.is_mock_exam else ''}{parent.title} · "
+            f"{submission.submitted_at.strftime('%d %b %Y')} · "
+            + (f"{awarded:g}/{available:g}" if scored else "no score yet")
+        )
+        with st.expander(header, expanded=submission is recent[0]):
+            if official:
+                st.success(
+                    "Your teacher has reviewed this, so these are real marks.",
+                    icon=":material/verified:",
+                )
+            else:
+                st.info(
+                    "This is an **AI estimate**, not a real mark. Your teacher decides "
+                    "your actual grade.",
+                    icon=":material/smart_toy:",
+                )
+
+            for index, result in enumerate(results, start=1):
+                question = parent.get_question(result.question_id)
+                if question is None:
+                    continue
+                view = student_safe_view(result, question)
+
+                number = attempt_service.question_number(parent, question)
+                st.markdown(f"**Q{number}.** {view['question_text']}")
+                score_col, detail_col = st.columns([1, 3])
+                with score_col:
+                    if view["is_flagged"]:
+                        st.metric("Rating", "—")
+                        st.caption(
+                            "Your teacher flagged this for a second look, so it has "
+                            "no score yet."
+                        )
+                    else:
+                        st.metric(
+                            "Rating (estimate)" if view["is_estimate"] else "Rating",
+                            f"{view['rating']} / 5",
+                            help="How good this answer is, from 1 (not there yet) to 5 (spot on).",
+                        )
+                        st.caption(
+                            f"{view['rating_label']} · {view['score']:g}/{view['max_marks']:g} marks"
+                        )
+                        confidence_badge(view["confidence"])
+                with detail_col:
+                    if view["teacher_feedback"]:
+                        st.markdown("*Your teacher's feedback*")
+                        st.markdown(view["teacher_feedback"])
+                    elif view["feedback"]:
+                        st.markdown("*Feedback*")
+                        st.markdown(view["feedback"])
+                    if view["strengths"]:
+                        st.markdown("*What went well*")
+                        for item in view["strengths"]:
+                            st.markdown(f"- {item}")
+                    if view["error_labels"]:
+                        st.markdown("*What to look at*")
+                        badge_row(
+                            error_chip(label, render=False)
+                            for label in view["error_labels"]
+                        )
+                    st.markdown("*Next steps*")
+                    for pointer in view["pointers"]:
+                        st.markdown(f"- {pointer}")
+                if index < len(results):
+                    st.markdown("---")
+
+
+# ---------------------------------------------------------------------------
 # Add a piece of work
 # ---------------------------------------------------------------------------
 st.header("Add a piece of work")
@@ -178,26 +293,15 @@ if not assessment.is_gradable:
     # invented. Guidance is the useful, honest thing to give instead: how to go
     # at each question, built from the question text alone.
     missing = len(assessment.questions_missing_model_answers)
-    own_set = service.can_edit(assessment, student)
-    if own_set:
+    if service.can_edit(assessment, student):
         st.info(
             f"**{assessment.title}** has no answers saved against it, so Camp Prep AI "
             "cannot score it. Here is how to approach each question instead.",
             icon=":material/lightbulb:",
         )
-    else:
-        # A teacher's answers never reach a student's session (BUG-001), so
-        # "add the answers" would be advice the student cannot follow.
-        st.info(
-            f"**{assessment.title}** is marked by your teacher - its answers are "
-            "kept with them, so Camp Prep AI cannot score it here. Hand your work "
-            "in as usual; here is how to approach each question.",
-            icon=":material/lightbulb:",
-        )
-    with st.spinner("Writing hints for each question..."):
-        guidance = hint_service.guidance_for_questions(assessment.questions, assessment.subject)
-    guidance_list(guidance)
-    if own_set:
+        with st.spinner("Writing hints for each question..."):
+            guidance = hint_service.guidance_for_questions(assessment.questions, assessment.subject)
+        guidance_list(guidance)
         st.caption(
             f"{missing} question{'s have' if missing != 1 else ' has'} no answer stored. Add the answers on My "
             "Questions when you have the mark scheme, and this set becomes scorable."
@@ -206,6 +310,88 @@ if not assessment.is_gradable:
         with guide_col:
             if st.button("Add the answers", width="stretch"):
                 goto("My Questions")
+        privacy_notice()
+        st.stop()
+
+    # A teacher's set. Its answers never reach a student's session (BUG-001), so
+    # it cannot be scored here: the student hands their answers in, and the
+    # teacher marks them on Review Grading with their own answers (migration 014).
+    handed_in = service.handed_in_work(student.id, assessment.id, my_submissions)
+    if handed_in is not None:
+        st.success(
+            f"You handed in **{assessment.title}** on "
+            f"{handed_in.submitted_at.strftime('%d %b %Y')}. Your teacher marks it, "
+            "and the mark shows under Your recent work once they have.",
+            icon=":material/task_alt:",
+        )
+    else:
+        st.info(
+            f"**{assessment.title}** is marked by your teacher. Write your answers "
+            "below and hand them in; your teacher marks them, so there is no "
+            "instant estimate for this one.",
+            icon=":material/assignment_turned_in:",
+        )
+        if st.toggle("Show me how to approach these", key=f"hints_{assessment.id}"):
+            st.caption(
+                "Method only. This never contains the answer - it is built from the "
+                "question text and nothing else."
+            )
+            with st.spinner("Writing hints..."):
+                guidance = hint_service.guidance_for_questions(
+                    assessment.questions, assessment.subject
+                )
+            guidance_list(guidance)
+
+        # A form, so every answer is committed together when Hand in is pressed
+        # rather than each box on blur.
+        with st.form(f"hand_in_{assessment.id}"):
+            st.caption(
+                "Leave a question blank if you did not attempt it. Once handed in, "
+                "your answers go to your teacher and can no longer be changed."
+            )
+            hand_in_answers = {
+                question.id: st.text_area(
+                    f"Q{number}. ({question.max_marks:g} marks) {question.question_text}",
+                    height=120,
+                    key=f"hand_in_{assessment.id}_{question.id}",
+                    placeholder="Your answer, including your working.",
+                )
+                for number, question in enumerate(assessment.questions, start=1)
+            }
+            hand_in_pressed = st.form_submit_button("Hand in", type="primary")
+
+        if hand_in_pressed:
+            if not any(answer.strip() for answer in hand_in_answers.values()):
+                st.error(
+                    "Add at least one answer before handing in.", icon=":material/error:"
+                )
+            else:
+                try:
+                    service.save_submission(
+                        service.build_submission(
+                            assessment_id=assessment.id,
+                            student_identifier=service.student_label(student.display_name),
+                            answers=hand_in_answers,
+                            questions=assessment.questions,
+                            student_id=student.id,
+                            # Not self-study: it goes to the teacher's Review queue.
+                            is_self_study=False,
+                        )
+                    )
+                except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+                    st.error(
+                        "Your work could not be handed in just now. Please try again "
+                        "in a minute.",
+                        icon=":material/error:",
+                    )
+                else:
+                    st.session_state[FLASH_KEY] = (
+                        f"Handed in. Your teacher will mark {assessment.title}."
+                    )
+                    st.rerun()
+
+    st.divider()
+    recent_work()
     privacy_notice()
     st.stop()
 
@@ -494,102 +680,5 @@ if len(attempts) > 1:
 
     st.divider()
 
-# ---------------------------------------------------------------------------
-# Recent work and its estimates
-# ---------------------------------------------------------------------------
-st.header("Your recent work")
-
-if not my_submissions:
-    empty_state(
-        "You have not added any work yet.",
-        "Add a piece above and you will get an estimate straight away.",
-        icon=":material/inbox:",
-    )
-    privacy_notice()
-    st.stop()
-
-recent = sorted(my_submissions, key=lambda s: s.submitted_at, reverse=True)[:5]
-assessments_by_id = {a.id: a for a in assessments}
-
-for submission in recent:
-    parent = assessments_by_id.get(submission.assessment_id)
-    if parent is None:
-        continue
-    results = service.list_grading_results(submission_id=submission.id)
-    if not results:
-        continue
-
-    # Flagged results are unscored, so they stay out of the total.
-    scored = [r for r in results if not attempt_service.is_flagged(r)]
-    awarded = sum(r.effective_score for r in scored)
-    available = sum(r.max_marks for r in scored)
-    official = all(r.is_finalised for r in results)
-
-    header = (
-        f"{'Mock exam: ' if submission.is_mock_exam else ''}{parent.title} · "
-        f"{submission.submitted_at.strftime('%d %b %Y')} · "
-        + (f"{awarded:g}/{available:g}" if scored else "no score yet")
-    )
-    with st.expander(header, expanded=submission is recent[0]):
-        if official:
-            st.success(
-                "Your teacher has reviewed this, so these are real marks.",
-                icon=":material/verified:",
-            )
-        else:
-            st.info(
-                "This is an **AI estimate**, not a real mark. Your teacher decides "
-                "your actual grade.",
-                icon=":material/smart_toy:",
-            )
-
-        for index, result in enumerate(results, start=1):
-            question = parent.get_question(result.question_id)
-            if question is None:
-                continue
-            view = student_safe_view(result, question)
-
-            number = attempt_service.question_number(parent, question)
-            st.markdown(f"**Q{number}.** {view['question_text']}")
-            score_col, detail_col = st.columns([1, 3])
-            with score_col:
-                if view["is_flagged"]:
-                    st.metric("Rating", "—")
-                    st.caption(
-                        "Your teacher flagged this for a second look, so it has "
-                        "no score yet."
-                    )
-                else:
-                    st.metric(
-                        "Rating (estimate)" if view["is_estimate"] else "Rating",
-                        f"{view['rating']} / 5",
-                        help="How good this answer is, from 1 (not there yet) to 5 (spot on).",
-                    )
-                    st.caption(
-                        f"{view['rating_label']} · {view['score']:g}/{view['max_marks']:g} marks"
-                    )
-                    confidence_badge(view["confidence"])
-            with detail_col:
-                if view["teacher_feedback"]:
-                    st.markdown("*Your teacher's feedback*")
-                    st.markdown(view["teacher_feedback"])
-                elif view["feedback"]:
-                    st.markdown("*Feedback*")
-                    st.markdown(view["feedback"])
-                if view["strengths"]:
-                    st.markdown("*What went well*")
-                    for item in view["strengths"]:
-                        st.markdown(f"- {item}")
-                if view["error_labels"]:
-                    st.markdown("*What to look at*")
-                    badge_row(
-                        error_chip(label, render=False)
-                        for label in view["error_labels"]
-                    )
-                st.markdown("*Next steps*")
-                for pointer in view["pointers"]:
-                    st.markdown(f"- {pointer}")
-            if index < len(results):
-                st.markdown("---")
-
+recent_work()
 privacy_notice()

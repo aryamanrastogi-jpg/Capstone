@@ -248,8 +248,11 @@ Small changes, in rough order of difficulty. Run `python -m pytest` after each.
 2. **Change how long a camp is.** `QUESTIONS_PER_SESSION` in
    `services/study_camp_service.py` — set it to 6. Which tests still pass?
 
-3. **Change the trend grouping.** In `views/my_progress.py`, change `freq="W"` to
-   `freq="M"` in the trend calls. Weekly becomes monthly.
+3. **Change the trend grouping.** In `services/analytics_service.py`,
+   `topic_trend()` and `overall_trend()` group by week with `freq="W"`. Change
+   both defaults to `freq="M"` and weekly becomes monthly. No page shows the
+   trend since My Progress was removed, so the tests under "Longitudinal
+   analysis" in `tests/test_student_flow.py` are what run these functions.
 
 4. **Add a new error type.** Add `SIGN_ERROR = "sign_error"` to `ErrorType` in
    `models/grading.py`, then find where errors are detected in

@@ -370,7 +370,47 @@ create policy submission_answers_all on public.submission_answers
 -- the student only: teacher-uploaded work is read-only to them, everything is
 -- frozen once a result is approved or edited, identity columns never change,
 -- and only a teacher can make a submission 'reviewed'. The reasoning is in
--- db/migrations/007_bug_fixes.sql.
+-- db/migrations/007_bug_fixes.sql. Since 014 a student may also hand in work
+-- their own teacher set (unmarked, answers added once): see
+-- db/migrations/014_hand_in_teacher_work.sql.
+-- Is this a live set owned by the signed-in student's current teacher?
+create or replace function public.app_is_my_teachers_set(p_assessment_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+    select exists (
+        select 1
+          from public.assessments a
+          join public.profiles me on me.id = public.app_profile_id()
+         where a.id = p_assessment_id
+           and not a.is_archived
+           and not a.student_created
+           and me.teacher_id is not null
+           and a.owner_id = me.teacher_id
+    );
+$fn$;
+revoke all on function public.app_is_my_teachers_set(text) from public, anon;
+grant execute on function public.app_is_my_teachers_set(text) to authenticated;
+
+-- Has anything been marked on this submission yet? Read past RLS on purpose:
+-- the trigger needs the answer whoever is asking.
+create or replace function public.app_submission_has_results(p_submission_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+    select exists (
+        select 1 from public.grading_results g where g.submission_id = p_submission_id
+    );
+$fn$;
+revoke all on function public.app_submission_has_results(text) from public, anon;
+grant execute on function public.app_submission_has_results(text) to authenticated;
+
 create or replace function public.submissions_guard_student_write()
 returns trigger
 language plpgsql
@@ -395,11 +435,19 @@ begin
     end if;
 
     if tg_op = 'INSERT' then
-        if not new.is_self_study or new.status = 'reviewed' then
+        if new.status = 'reviewed' then
             raise exception 'Students can only add their own self-study work.'
                 using errcode = '42501';
         end if;
-        return new;
+        if new.is_self_study then
+            return new;
+        end if;
+        -- 014: handing in work their own teacher set, unmarked.
+        if new.status = 'pending' and public.app_is_my_teachers_set(new.assessment_id) then
+            return new;
+        end if;
+        raise exception 'You can only hand in work your own teacher set.'
+            using errcode = '42501';
     end if;
 
     -- UPDATE by the student themselves.
@@ -433,7 +481,6 @@ create trigger submissions_guard_student_write
     for each row
     execute function public.submissions_guard_student_write();
 
--- The answers are part of the submission, so they freeze with it.
 create or replace function public.submission_answers_guard_student_write()
 returns trigger
 language plpgsql
@@ -454,12 +501,16 @@ begin
 
     -- No parent row: this is the cascade from deleting the submission itself,
     -- which submissions_delete_own already allowed. Otherwise only the student
-    -- writing their own answers is restricted, as above.
+    -- writing their own answers is restricted, as above. 014: the answers of
+    -- work handed in to the teacher may be added once, before any marking.
     if found
        and v_me is not null
        and v_sub.student_id = v_me
        and not public.app_is_teacher()
-       and (not v_sub.is_self_study or public.app_submission_finalised(v_sub.id)) then
+       and (public.app_submission_finalised(v_sub.id)
+            or (not v_sub.is_self_study
+                and not (tg_op = 'INSERT'
+                         and not public.app_submission_has_results(v_sub.id)))) then
         raise exception 'This work can no longer be changed.'
             using errcode = '42501';
     end if;
