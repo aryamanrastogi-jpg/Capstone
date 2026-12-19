@@ -335,7 +335,11 @@ drop policy if exists submissions_delete_own on public.submissions;
 create policy submissions_delete_own on public.submissions
     for delete to authenticated
     using (student_id = public.app_profile_id()
-        and not public.app_submission_finalised(id));
+        and not public.app_submission_finalised(id)
+        -- 015: handed-in work can't be withdrawn once anything is marked on it.
+        and (is_self_study
+             or not exists (select 1 from public.grading_results g
+                             where g.submission_id = submissions.id)));
 
 -- ---------------------------------------------------------------------------
 -- submission_answers
@@ -411,6 +415,24 @@ $fn$;
 revoke all on function public.app_submission_has_results(text) from public, anon;
 grant execute on function public.app_submission_has_results(text) to authenticated;
 
+-- 015: does this question belong to this set? Read past RLS on purpose, like
+-- the helper above: a student cannot read a teacher's questions table directly.
+create or replace function public.app_question_in_set(p_question_id text, p_assessment_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $fn$
+    select exists (
+        select 1 from public.questions q
+         where q.id = p_question_id
+           and q.assessment_id = p_assessment_id
+    );
+$fn$;
+revoke all on function public.app_question_in_set(text, text) from public, anon;
+grant execute on function public.app_question_in_set(text, text) to authenticated;
+
 create or replace function public.submissions_guard_student_write()
 returns trigger
 language plpgsql
@@ -444,6 +466,25 @@ begin
         end if;
         -- 014: handing in work their own teacher set, unmarked.
         if new.status = 'pending' and public.app_is_my_teachers_set(new.assessment_id) then
+            -- 015: one open hand-in per set, and the server, not the student,
+            -- sets the attempt number and the date. The teacher's mark is the
+            -- teacher's to write.
+            if exists (select 1 from public.submissions s
+                        where s.student_id = v_me
+                          and s.assessment_id = new.assessment_id
+                          and not s.is_self_study
+                          and s.status <> 'reviewed') then
+                raise exception 'You have already handed in this work.'
+                    using errcode = '23505';
+            end if;
+            new.teacher_awarded_score := null;
+            new.submitted_at := now();
+            select coalesce(max(s.attempt_number), 0) + 1
+              into new.attempt_number
+              from public.submissions s
+             where s.student_id = v_me
+               and s.assessment_id = new.assessment_id
+               and not s.is_self_study;
             return new;
         end if;
         raise exception 'You can only hand in work your own teacher set.'
@@ -515,6 +556,17 @@ begin
             using errcode = '42501';
     end if;
 
+    -- 015: an answer must be for a question of the submission's own set.
+    if tg_op <> 'DELETE'
+       and v_sub.id is not null
+       and v_me is not null
+       and v_sub.student_id = v_me
+       and not public.app_is_teacher()
+       and not public.app_question_in_set(new.question_id, v_sub.assessment_id) then
+        raise exception 'That question is not part of this work.'
+            using errcode = '42501';
+    end if;
+
     if tg_op = 'DELETE' then
         return old;
     end if;
@@ -572,6 +624,7 @@ create policy grading_results_insert on public.grading_results
                     join public.student_questions q on q.assessment_id = s.assessment_id
                      where s.id = grading_results.submission_id
                        and s.student_id = public.app_profile_id()
+                       and s.is_self_study
                        and q.id = grading_results.question_id
                        and q.max_marks = grading_results.max_marks
                 ))

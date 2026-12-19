@@ -29,6 +29,7 @@ from services import assessment_service as service
 ROOT = Path(__file__).resolve().parent.parent
 APP = str(ROOT / "app.py")
 MIGRATION = ROOT / "db" / "migrations" / "014_hand_in_teacher_work.sql"
+MIGRATION_015 = ROOT / "db" / "migrations" / "015_hand_in_hardening.sql"
 
 
 # --------------------------------------------------------------------------
@@ -161,7 +162,16 @@ def test_a_student_hands_in_only_pending_work_on_their_own_teachers_live_set() -
 
 
 def test_policies_and_setup_all_carry_the_same_guards_as_014() -> None:
-    migration = _guard(MIGRATION.read_text(encoding="utf-8"))
+    # 015 rewrote these guards on top of 014 (bug hunt 10 Dec), so the latest
+    # definition is 015's; it keeps every 014 rule checked above.
+    migration = _guard(MIGRATION_015.read_text(encoding="utf-8"))
+    for rule in (
+        "new.status = 'pending' and public.app_is_my_teachers_set(new.assessment_id)",
+        "if new.status = 'reviewed' then",
+        "Only your teacher can change work they uploaded.",
+        "app_submission_has_results",
+    ):
+        assert rule in migration, rule
     policies = (ROOT / "db" / "policies.sql").read_text(encoding="utf-8")
     setup = (ROOT / "db" / "setup_all.sql").read_text(encoding="utf-8")
     assert _guard(policies) == migration

@@ -9,6 +9,7 @@ rather than guessed at.
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 import io
 import re
@@ -85,10 +86,29 @@ def extract_text(
 
 
 def _extract_txt(safe_name: str, content: bytes) -> ExtractionResult:
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1", errors="replace")
+    # Notepad's "Unicode" is UTF-16 with a byte-order mark; "UTF-8 with BOM"
+    # starts with one too. Read those as what they are (BUG-Aryaman-05).
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = content.decode("utf-16", errors="replace")
+    elif content.startswith(codecs.BOM_UTF8):
+        text = content[len(codecs.BOM_UTF8):].decode("utf-8", errors="replace")
+    else:
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            text = content.decode("latin-1", errors="replace")
+
+    # NUL characters mean an encoding we could not read (UTF-16 without a
+    # byte-order mark, for example): refuse rather than pass on garbage.
+    if "\x00" in text:
+        return ExtractionResult(
+            success=False,
+            message=(
+                "This text file uses an encoding we can't read. Save it as "
+                "UTF-8 (in Notepad: File > Save as > Encoding: UTF-8) and upload it again."
+            ),
+            filename=safe_name,
+        )
 
     text = text.strip()
     if len(text) < MIN_USABLE_CHARS:

@@ -27,11 +27,19 @@ def test_migration_008_matches_the_fresh_schema_and_policy_definitions():
         "create policy questions_select on public.questions",
         "create view public.student_questions as",
         "create policy submissions_insert_own on public.submissions",
-        "create policy grading_results_insert on public.grading_results",
         "create view public.student_grading_results as",
         "create view public.teacher_grading_results as",
     ):
         assert _sql_definition(migration, definition) == _sql_definition(policies, definition)
+
+    # 015 narrowed grading_results_insert (students: self-study work only), so
+    # the fresh policy now matches 015, which is 008's policy plus that line.
+    m015 = (ROOT / "db/migrations/015_hand_in_hardening.sql").read_text()
+    insert = "create policy grading_results_insert on public.grading_results"
+    assert _sql_definition(m015, insert) == _sql_definition(policies, insert)
+    assert _sql_definition(m015, insert).replace(" and s.is_self_study", "") == _sql_definition(
+        migration, insert
+    )
 
     assert "create table if not exists public.class_join_attempt_windows" in migration
     assert "create or replace function public.join_class(p_code text)" in migration
