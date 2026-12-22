@@ -26,6 +26,7 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError as PydanticValidationError
 
+from components.layout import as_typed
 from models import Assessment, User
 from models.assessment import CURRICULA, GRADE_LEVELS, AssessmentType, Subject
 from services import assessment_service as service
@@ -45,16 +46,16 @@ def question_list(
     for index, question in enumerate(assessment.questions, start=1):
         st.markdown(
             f"**Q{index}. ({question.max_marks:g} mark"
-            f"{'s' if question.max_marks != 1 else ''})** {question.question_text}"
+            f"{'s' if question.max_marks != 1 else ''})** {as_typed(question.question_text)}"
         )
         if show_answers:
             st.caption(
-                f"Answer: {question.model_answer}"
+                f"Answer: {as_typed(question.model_answer)}"
                 if question.has_model_answer
                 else "No answer saved."
             )
         if show_criteria and question.marking_criteria:
-            st.caption(f"Marking: {question.marking_criteria}")
+            st.caption(f"Marking: {as_typed(question.marking_criteria)}")
 
 
 def _work_count(assessment: Assessment, viewer: User) -> int:
@@ -242,8 +243,11 @@ def _edit_form(
         return
 
     try:
+        # A save that failed may have stored its first half. Trying again starts
+        # from what is there now, or it was refused as "changed somewhere else".
+        again = f"{prefix}_failed" in st.session_state
         saved = service.update_assessment(
-            assessment,
+            (again and service.get_assessment(assessment.id)) or assessment,
             title=title,
             subject=subject,
             topic=topic,
@@ -266,6 +270,7 @@ def _edit_form(
     except ValueError as exc:
         st.error(str(exc), icon=":material/error:")
     except Exception:  # noqa: BLE001 - a database refusal, shown plainly
+        st.session_state[f"{prefix}_failed"] = True
         st.error(
             "These changes could not be saved. "
             + (

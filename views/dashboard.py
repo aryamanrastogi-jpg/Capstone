@@ -23,7 +23,14 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from components.layout import empty_state, metric_row, page_header, privacy_notice
+from components.layout import (
+    distinct_labels,
+    empty_state,
+    local_time,
+    metric_row,
+    page_header,
+    privacy_notice,
+)
 from components.navigation import goto
 from components.status_badges import submission_status_label
 from services import analytics_service as analytics
@@ -161,7 +168,7 @@ else:
         )
         weakest = analytics.weakest_topics(student_frame, limit=1)
         last_seen = (
-            max(s.submitted_at for s in student_subs).strftime("%d %b")
+            local_time(max(s.submitted_at for s in student_subs)).strftime("%d %b")
             if student_subs
             else "—"
         )
@@ -218,9 +225,13 @@ elif not roster:
 else:
     by_assessment = {entry["assessment"].id: entry for entry in hand_ins}
 
-    def _assessment_label(assessment_id: str) -> str:
-        assessment = by_assessment[assessment_id]["assessment"]
-        return f"{assessment.title} · set {assessment.created_at:%d %b}"
+    set_labels = distinct_labels(
+        {
+            entry["assessment"].id: f"{entry['assessment'].title} · "
+            f"set {local_time(entry['assessment'].created_at):%d %b}"
+            for entry in hand_ins
+        }
+    )
 
     # The list comes newest first, so the default is the latest assessment:
     # the one most likely to need chasing.
@@ -228,7 +239,7 @@ else:
         st.selectbox(
             "Assessment",
             options=list(by_assessment),
-            format_func=_assessment_label,
+            format_func=set_labels.__getitem__,
         )
     ]
     st.markdown(f"**{chosen['handed_in']} of {chosen['total']}** handed in")
@@ -286,7 +297,7 @@ with left:
                         "Work": ("Mock exam: " if s.is_mock_exam else "")
                         + titles.get(s.assessment_id, "Unknown"),
                         "Status": submission_status_label(s.status),
-                        "Added": s.submitted_at.strftime("%d %b"),
+                        "Added": local_time(s.submitted_at).strftime("%d %b"),
                     }
                     for s in recent
                 ]

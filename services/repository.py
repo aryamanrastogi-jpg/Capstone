@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import secrets
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from postgrest.exceptions import APIError
 from postgrest.types import ReturnMethod
@@ -115,6 +115,11 @@ class Repository(ABC):
 
     @abstractmethod
     def save_grading_result(self, result: GradingResult) -> GradingResult: ...
+
+    def save_grading_results(self, results: Sequence[GradingResult]) -> None:
+        """The first marking of a piece of work: every question, or none."""
+        for result in results:
+            self.save_grading_result(result)
 
     # --- Users ---
     @abstractmethod
@@ -708,6 +713,21 @@ class SupabaseRepository(Repository):
             self._update_grading_result(result, row)
         return result
 
+    def save_grading_results(self, results: Sequence[GradingResult]) -> None:
+        # One insert is one transaction, so a failure leaves nothing behind.
+        if not results:
+            return
+        try:
+            self._client.table("grading_results").insert(
+                [mappers.grading_result_to_row(r) for r in results],
+                returning=ReturnMethod.minimal,
+            ).execute()
+        except APIError as exc:
+            # Already marked, in another tab (unique_violation). Those marks
+            # stay: the teacher may have started deciding on them.
+            if exc.code != "23505":
+                raise
+
     def _update_grading_result(self, result: GradingResult, row: Dict[str, Any]) -> None:
         """A re-grade or a teacher's review decision, written in place.
 
@@ -762,9 +782,21 @@ class SupabaseRepository(Repository):
         # Insert, not upsert. There is no UPDATE policy on study_camps, by
         # design: the baseline must not be rewritten after the fact. An existing
         # camp keeps the row it has, and only its sessions move.
-        if not self._camp_exists(camp.id):
+        is_new = not self._camp_exists(camp.id)
+        if is_new:
             self._client.table("study_camps").insert(row).execute()
-        self._replace_children("study_sessions", "camp_id", camp.id, session_rows)
+        try:
+            # Written in place, in one request. When the days were deleted first
+            # and then inserted, one failed request lost the whole camp.
+            if session_rows:
+                self._client.table("study_sessions").upsert(session_rows).execute()
+        except Exception:
+            if is_new:
+                try:
+                    self.delete_study_camp(camp.id)
+                except Exception:  # noqa: BLE001 - best effort; the first error matters
+                    pass
+            raise
         return camp
 
     def _camp_exists(self, camp_id: str) -> bool:

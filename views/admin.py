@@ -33,7 +33,7 @@ from typing import Optional
 import pandas as pd
 import streamlit as st
 
-from components.layout import page_header
+from components.layout import distinct_labels, page_header
 from services import admin_service
 
 page_header(
@@ -245,15 +245,31 @@ else:
     )
 
     active = [invite for invite in invites if invite.status(now) == "Active"]
+    # Both pickers on this page start empty. With the first entry already chosen,
+    # a change to the list meanwhile (a code used, a teacher joining) made the
+    # button act on that first entry instead of the one picked.
     if active:
+        codes = distinct_labels(
+            {
+                i.id: f"{i.note or '(no note)'}, expires {_when(i.expires_at)}"
+                for i in active
+            },
+            {i.id: f"created {_when(i.created_at)}" for i in active},
+        )
         with st.form("admin_cancel_invite"):
             chosen = st.selectbox(
                 "Cancel an active code",
-                active,
-                format_func=lambda i: f"{i.note or '(no note)'}, expires {_when(i.expires_at)}",
+                list(codes),
+                index=None,
+                format_func=codes.__getitem__,
+                placeholder="Choose a code",
+                key="admin_cancel_code",
             )
             if st.form_submit_button("Cancel code"):
-                _done(admin_service.cancel_teacher_invite(chosen.id))
+                if chosen is None:
+                    st.error("Choose a code first.", icon=":material/error:")
+                else:
+                    _done(admin_service.cancel_teacher_invite(chosen))
 
 # --------------------------------------------------------------------------
 # Teachers
@@ -292,7 +308,10 @@ else:
             target = st.selectbox(
                 "Teacher",
                 teachers,
+                index=None,
                 format_func=lambda t: f"{t.display_name} ({t.profile_id})",
+                placeholder="Choose a teacher",
+                key="admin_demote_who",
             )
             release = st.checkbox(
                 "Also take their students off their class",
@@ -302,7 +321,9 @@ else:
             )
             confirm = st.text_input('Type "REMOVE" to confirm')
             if st.form_submit_button("Remove teacher access"):
-                if confirm.strip() != "REMOVE":
+                if target is None:
+                    st.error("Choose a teacher first.", icon=":material/error:")
+                elif confirm.strip() != "REMOVE":
                     st.error('Type "REMOVE" to confirm.', icon=":material/error:")
                 else:
                     _done(admin_service.demote_teacher(target.profile_id, release))

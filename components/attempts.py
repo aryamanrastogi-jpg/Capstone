@@ -11,7 +11,7 @@ from typing import Sequence
 
 import streamlit as st
 
-from components.layout import badge_row, hint_note
+from components.layout import as_typed, badge_row, hint_note
 from components.status_badges import error_chip, outcome_badge
 from models import Question, Subject
 from models.grading import rating_for
@@ -37,7 +37,7 @@ def attempt_comparison(
     if not history:
         return
 
-    st.markdown(f"**Q{number}.** {question.question_text}")
+    st.markdown(f"**Q{number}.** {as_typed(question.question_text)}")
 
     # Three across is the most that stays readable on a laptop, and the layout
     # CSS collapses each row to a single column on a phone. A fourth and fifth
@@ -63,7 +63,7 @@ def attempt_comparison(
                 student_answer=latest["answer"] or "",
             )
         for pointer in view["pointers"]:
-            st.markdown(f"- {pointer}")
+            st.markdown(f"- {as_typed(pointer)}")
 
 
 def _attempt_column(

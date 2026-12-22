@@ -6,7 +6,17 @@ import streamlit as st
 from pydantic import ValidationError as PydanticValidationError
 
 from components.answer_split import split_answer_editor
-from components.layout import empty_state, page_header, privacy_notice
+from components.layout import (
+    as_typed,
+    distinct_labels,
+    empty_state,
+    gone_choice,
+    local_time,
+    page_header,
+    privacy_notice,
+    steady_selectbox,
+    student_labels,
+)
 from components.navigation import goto
 from services import assessment_service as service
 from services import document_service
@@ -51,12 +61,12 @@ if not assessments:
 # ---------------------------------------------------------------------------
 # Choose the assessment
 # ---------------------------------------------------------------------------
-labels = {a.id: f"{a.title} · Grade {a.grade_level} · {a.max_marks:g} marks" for a in assessments}
-selected_id = st.selectbox(
-    "Assessment *",
-    options=list(labels.keys()),
-    format_func=lambda key: labels[key],
+labels = distinct_labels(
+    {a.id: f"{a.title} · Grade {a.grade_level} · {a.max_marks:g} marks" for a in assessments},
+    {a.id: f"set {local_time(a.created_at):%d %b}" for a in assessments},
 )
+set_is_gone = gone_choice(labels, "upload_set")
+selected_id = steady_selectbox("Assessment *", labels, key="upload_set")
 assessment = service.get_assessment(selected_id)
 
 if assessment is None:
@@ -65,7 +75,9 @@ if assessment is None:
 
 with st.expander("View the questions in this assessment"):
     for index, question in enumerate(assessment.questions, start=1):
-        st.markdown(f"**Q{index}. ({question.max_marks:g} marks)** {question.question_text}")
+        st.markdown(
+            f"**Q{index}. ({question.max_marks:g} marks)** {as_typed(question.question_text)}"
+        )
 
 st.divider()
 
@@ -75,6 +87,19 @@ st.divider()
 teacher = store.get_current_user()
 roster = service.list_students_for_teacher(teacher.id) if teacher else []
 
+if not roster and not store.is_demo_mode():
+    # The database keeps a response only on the record of one of this teacher's
+    # students. Asked for an anonymous code instead, it refused every upload.
+    empty_state(
+        "No students have joined your classes yet.",
+        "A response is saved on a student's record. Give your class code to your "
+        "students on My Class, and you can pick them here once they have joined.",
+        icon=":material/group_add:",
+    )
+    if st.button("Open My Class", type="primary"):
+        goto("My Class")
+    st.stop()
+
 id_col, mode_col = st.columns([1, 1])
 with id_col:
     if roster:
@@ -82,23 +107,23 @@ with id_col:
         # it shows up in their own progress view as well as yours.
         # Keyed by id, not display name: two students can share a name.
         by_id = {u.id: u for u in roster}
-        name_counts: dict = {}
-        for u in roster:
-            name_counts[u.display_name] = name_counts.get(u.display_name, 0) + 1
-
-        def _student_label(user_id: str) -> str:
-            user = by_id[user_id]
-            if name_counts[user.display_name] > 1:
-                return f"{user.display_name} ({user.id})"
-            return user.display_name
-
+        names = student_labels(teacher.id, roster)
+        # Starts empty. With the first student already chosen, a student joining
+        # the class mid-upload put the work on that first student's record.
         selected_student_id = st.selectbox(
             "Student *",
-            options=list(by_id.keys()),
-            format_func=_student_label,
+            options=list(names),
+            index=None,
+            format_func=names.__getitem__,
+            placeholder="Choose a student",
+            key="upload_student",
             help="Anonymous codes only. Picking a student links this to their progress.",
         )
-        student_identifier = service.student_label(by_id[selected_student_id].display_name)
+        student_identifier = (
+            service.student_label(by_id[selected_student_id].display_name)
+            if selected_student_id
+            else ""
+        )
     else:
         student_identifier = st.text_input(
             "Anonymous student identifier *",
@@ -180,8 +205,17 @@ grade_now = st.checkbox(
 
 if st.button("Confirm submission", type="primary"):
     problems = []
+    if set_is_gone:
+        problems.append(
+            "The assessment you had chosen has been removed. Check the one above, "
+            "then confirm again."
+        )
     if not student_identifier.strip():
-        problems.append("An anonymous student identifier is required.")
+        problems.append(
+            "Choose the student this response is from."
+            if roster
+            else "An anonymous student identifier is required."
+        )
     if not (response_text or "").strip():
         problems.append("The response text is empty - paste an answer or upload a readable file.")
 
@@ -206,6 +240,7 @@ if st.button("Confirm submission", type="primary"):
                 )
                 + 1
             )
+        already_marked = False
         try:
             submission = service.build_submission(
                 assessment_id=assessment.id,
@@ -217,23 +252,47 @@ if st.button("Confirm submission", type="primary"):
                 questions=assessment.questions,
                 attempt_number=attempt_number,
             )
-            service.save_submission(submission)
+            # Confirm pressed again, while the AI is marking or later, is the same
+            # response. A second copy would stay: a teacher cannot delete it. One
+            # that has no marks yet is saved over, so a corrected split counts.
+            whose = submission.student_id or submission.student_identifier
+            for earlier in service.list_submissions(assessment_id=assessment.id):
+                if (
+                    earlier.submission_text != submission.submission_text
+                    or (earlier.student_id or earlier.student_identifier) != whose
+                    or earlier.is_self_study
+                ):
+                    continue
+                if not service.list_grading_results(submission_id=earlier.id):
+                    submission.id = earlier.id
+                    submission.attempt_number = earlier.attempt_number
+                    submission.submitted_at = earlier.submitted_at
+                elif earlier.answers == submission.answers:
+                    already_marked = True
+            if not already_marked:
+                service.save_new_submission(submission)
         except PydanticValidationError as exc:
             st.error("This submission could not be saved:", icon=":material/error:")
             for issue in exc.errors():
                 st.markdown(f"- {issue['msg']}")
+        except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+            st.error(
+                "This submission could not be saved just now. Please try again in a "
+                "minute.",
+                icon=":material/error:",
+            )
         else:
             graded = False
-            if grade_now:
+            if grade_now and not already_marked:
                 try:
-                    outcomes = grade_submission_outcomes(
-                        assessment.questions,
-                        submission.submission_text,
-                        submission.id,
-                        answers=submission.answers or None,
-                    )
-                    for outcome in outcomes:
-                        service.save_grading_result(outcome.result)
+                    with st.spinner("Marking the response. This can take a minute..."):
+                        outcomes = grade_submission_outcomes(
+                            assessment.questions,
+                            submission.submission_text,
+                            submission.id,
+                            answers=submission.answers or None,
+                        )
+                        service.save_grading_results([o.result for o in outcomes])
                     graded = True
                     if any(o.ai_was_unavailable for o in outcomes):
                         st.warning(
@@ -248,7 +307,13 @@ if st.button("Confirm submission", type="primary"):
                         "Open it in Review Grading and choose Grade this submission.",
                         icon=":material/warning:",
                     )
-            if graded:
+            if already_marked:
+                st.info(
+                    f"This response from **{submission.student_identifier}** is already "
+                    "saved and marked, so it was not added again.",
+                    icon=":material/info:",
+                )
+            elif graded:
                 st.success(
                     f"Submission from **{submission.student_identifier}** saved and graded. "
                     "The suggestions are waiting for your review.",
@@ -288,7 +353,7 @@ else:
                 "Student": s.student_identifier,
                 "Source": s.uploaded_filename or "Typed / pasted",
                 "Status": submission_status_label(s.status),
-                "Submitted": s.submitted_at.strftime("%d %b %Y, %H:%M"),
+                "Submitted": local_time(s.submitted_at).strftime("%d %b %Y, %H:%M"),
             }
             for s in sorted(existing, key=lambda s: s.submitted_at, reverse=True)
         ],

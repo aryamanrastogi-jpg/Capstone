@@ -202,7 +202,7 @@ def test_teacher_uploads_take_the_next_attempt_number():
 
     assessment_id = at.selectbox[0].value
     student_box = next(s for s in at.selectbox if s.label == "Student *")
-    student_id = student_box.value
+    student_id = student_box.select_index(0).run().session_state["upload_student"]
 
     def attempt_numbers():
         return sorted(
@@ -212,8 +212,9 @@ def test_teacher_uploads_take_the_next_attempt_number():
         )
 
     before = attempt_numbers()
-    for _ in range(2):
-        at.text_area[0].input("x = 4 because 2x = 8")
+    # Two different answers: the same text twice is one response, saved once.
+    for answer in ("x = 4 because 2x = 8", "2x = 8, so x = 4"):
+        at.text_area[0].input(answer)
         at.checkbox[0].uncheck()
         at.run()
         _button(at, "Confirm submission").click().run()

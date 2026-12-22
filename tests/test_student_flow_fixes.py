@@ -130,9 +130,9 @@ def test_results_on_an_unseen_set_are_left_out_not_labelled_unknown():
     )
     subs = [
         Submission(id="sub_seen", assessment_id="as_seen", student_identifier="S",
-                   submission_text="a", student_id="usr_s01"),
+                   submission_text="a", student_id="usr_s01", is_self_study=True),
         Submission(id="sub_gone", assessment_id="as_gone", student_identifier="S",
-                   submission_text="a", student_id="usr_s01"),
+                   submission_text="a", student_id="usr_s01", is_self_study=True),
     ]
     results = [
         GradingResult(submission_id="sub_seen", question_id="q_seen", max_marks=2,

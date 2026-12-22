@@ -16,7 +16,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from components import charts
-from components.layout import empty_state, metric_row, page_header, privacy_notice
+from components.layout import as_typed, empty_state, metric_row, page_header, privacy_notice
 from components.navigation import goto
 from services import analytics_service as analytics
 from services import assessment_service as service
@@ -105,6 +105,8 @@ if exam is None:
         "Topics",
         options=options,
         default=defaults,
+        # Without a key, a mark saved at that moment put the suggestions back.
+        key="mock_exam_topics",
         help="Only topics with markable questions are listed.",
     )
     count = st.slider(
@@ -165,7 +167,7 @@ if not exam.is_submitted:
 
     for number, item in enumerate(exam.items, start=1):
         st.markdown(
-            f"**{number}.** {item.question.question_text}  \n"
+            f"**{number}.** {as_typed(item.question.question_text)}  \n"
             f"*{item.topic} · {exams.question_difficulty(item.question).capitalize()} · "
             f"{item.question.max_marks:g} marks · {exams.minutes_for(item.question)} min*"
         )
@@ -327,12 +329,12 @@ for number, item in enumerate(exam.items, start=1):
     with st.expander(
         f"{number}. {item.topic} · estimated {result.suggested_score:g}/{result.max_marks:g}"
     ):
-        st.markdown(item.question.question_text)
+        st.markdown(as_typed(item.question.question_text))
         st.markdown("**Your answer**")
         st.text(exam.answers.get(item.question.id) or "(left blank)")
         if result.student_feedback:
             st.markdown("**Pointers**")
-            st.markdown(result.student_feedback)
+            st.markdown(as_typed(result.student_feedback))
 
 if st.button("Take another mock exam", type="primary"):
     store.set_mock_exam(None)

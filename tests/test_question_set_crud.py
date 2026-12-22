@@ -95,7 +95,7 @@ def test_an_edit_keeps_the_set_and_its_question_ids(repo: SupabaseRepository):
     assert stored is not None
     assert stored.title == "Renamed"
     assert stored.assessment_type.value == "exercise"
-    assert stored.created_at == original.created_at
+    assert stored.created_at == original.created_at.astimezone()
     assert stored.owner_id == "teacher_1"
     assert stored.is_shared is True
     assert [q.id for q in stored.questions] == [q.id for q in original.questions]

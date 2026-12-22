@@ -15,6 +15,8 @@ TRY CHANGING THIS
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import streamlit as st
 from pydantic import ValidationError as PydanticValidationError
 
@@ -22,14 +24,20 @@ from components.answer_split import split_answer_editor
 from components.attempts import attempt_comparison
 from components.guidance import guidance_list
 from components.layout import (
+    as_typed,
     badge_row,
+    distinct_labels,
     empty_state,
+    gone_choice,
+    local_time,
     metric_row,
     page_header,
     privacy_notice,
+    steady_selectbox,
 )
 from components.navigation import goto
 from components.status_badges import confidence_badge, error_chip
+from models import Assessment, Submission
 from services import analytics_service as analytics
 from services import assessment_service as service
 from services import attempt_service
@@ -46,6 +54,14 @@ FLASH_KEY = "student_home_flash"
 # Shown with the flash when the AI could not mark and the rule-based grader
 # stood in, so a rougher estimate is never passed off as the usual one.
 AI_BUSY_KEY = "student_home_ai_busy"
+# Work that was not saved whole: the connection dropped, or another click stopped
+# the page. It doesn't count, so what was typed stays in its boxes, and it is
+# deleted when the work is sent again. A teacher can read its text until then.
+UNFINISHED_KEY = "unfinished_work"
+# Work this page has already tried to mark again (see `_mark`).
+MARKED_AGAIN_KEY = "student_home_marked_again"
+# How many pieces of work "Your recent work" shows before "Show older work".
+RECENT_LIMIT = 5
 
 student = store.get_current_user()
 if student is None or not student.is_student:
@@ -53,6 +69,19 @@ if student is None or not student.is_student:
     st.stop()
 # Upload text is per user, so it never shows up for the next person here.
 EXTRACTED_KEY = f"{EXTRACTED_KEY}:{student.id}"
+# Only the student can delete their work, so this waits for them to sign in again.
+unfinished = st.session_state.setdefault(f"{UNFINISHED_KEY}:{student.id}", {})
+
+
+def _save_whole(work: Submission) -> None:
+    """Save new work, after deleting what an earlier try at it left behind."""
+    for left in [w for w in unfinished.values() if w.assessment_id == work.assessment_id]:
+        service.delete_submission(left.id)
+        del unfinished[left.id]
+    unfinished[work.id] = work
+    service.save_new_submission(work)
+    del unfinished[work.id]
+
 
 page_header(
     "My Work",
@@ -82,8 +111,67 @@ st.info(
 # Where the student currently stands
 # ---------------------------------------------------------------------------
 assessments = service.list_assessments_for_student(student.id)
-my_submissions = service.list_submissions(student_id=student.id)
 my_results = service.list_grading_results(student_id=student.id)
+_with_marks = {r.submission_id for r in my_results}
+my_submissions = [
+    s
+    for s in service.list_submissions(student_id=student.id)
+    if s.id not in unfinished or s.id in _with_marks
+]
+assessments_by_id = {a.id: a for a in assessments}
+
+
+def _mark(work: Submission, work_set: Assessment) -> None:
+    """Mark self-study work and save its marks. The next run shows them."""
+    state = attempt_service.build_state(work_set, student.id, my_submissions, my_results)
+    with st.spinner("Marking your answers. This can take a minute..."):
+        outcomes = grade_submission_outcomes(
+            work_set.questions,
+            work.submission_text,
+            work.id,
+            answers=work.answers or None,
+            # Only the outstanding questions are marked. A question already
+            # settled keeps the result that settled it.
+            only_question_ids=[
+                q.id for q in attempt_service.outstanding_questions(work_set, state)
+            ],
+        )
+        service.save_grading_results([o.result for o in outcomes])
+    st.session_state.pop(EXTRACTED_KEY, None)
+    st.session_state[FLASH_KEY] = "Added. Your estimate is below."
+    st.session_state[AI_BUSY_KEY] = any(o.ai_was_unavailable for o in outcomes)
+
+
+# The latest self-study has no marks when its marking was cut short: another click
+# stops the page, and so does leaving it. That used up an attempt and showed
+# nowhere, so it is marked here instead.
+_latest = max(
+    (s for s in my_submissions if s.is_self_study and not s.is_mock_exam),
+    key=lambda s: s.submitted_at,
+    default=None,
+)
+_tried = st.session_state.setdefault(MARKED_AGAIN_KEY, set())
+if _latest and _latest.id not in _with_marks and _latest.id not in _tried:
+    _its_set = assessments_by_id.get(_latest.assessment_id)
+    if _its_set and _its_set.is_gradable and not _its_set.is_archived:
+        try:
+            _mark(_latest, _its_set)
+        except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+            _tried.add(_latest.id)
+            st.error(
+                f"Your answers for **{_its_set.title}** are saved, but could not be "
+                "marked just now. Sign in again later and they will be marked.",
+                icon=":material/error:",
+            )
+        else:
+            _tried.add(_latest.id)
+            st.rerun()
+
+newest_first = sorted(
+    (s for s in my_submissions if s.assessment_id in assessments_by_id),
+    key=lambda s: s.submitted_at,
+    reverse=True,
+)
 frame = analytics.student_dataframe(student.id, my_results, assessments, my_submissions)
 
 average = round(float(frame["percentage"].mean()), 1) if not frame.empty else None
@@ -134,7 +222,7 @@ st.divider()
 # Recent work and its estimates
 # ---------------------------------------------------------------------------
 def recent_work() -> None:
-    """The last five pieces of work: estimates, and the teacher's real marks."""
+    """Pieces of work, newest first: estimates, and the teacher's real marks."""
     st.header("Your recent work")
 
     if not my_submissions:
@@ -145,24 +233,28 @@ def recent_work() -> None:
         )
         return
 
-    recent = sorted(my_submissions, key=lambda s: s.submitted_at, reverse=True)[:5]
-    assessments_by_id = {a.id: a for a in assessments}
+    recent = newest_first[:RECENT_LIMIT]
+    # A teacher may mark a piece after five newer ones have been added, and this
+    # is the only place its mark shows.
+    if len(newest_first) > RECENT_LIMIT and st.toggle(
+        f"Show older work ({len(newest_first) - RECENT_LIMIT} more)",
+        key="student_home_show_older",
+    ):
+        recent = newest_first
 
     for submission in recent:
-        parent = assessments_by_id.get(submission.assessment_id)
-        if parent is None:
-            continue
-        results = service.list_grading_results(submission_id=submission.id)
+        parent = assessments_by_id[submission.assessment_id]
+        results = attempt_service.in_question_order(
+            parent, [r for r in my_results if r.submission_id == submission.id]
+        )
         # Work handed in to the teacher shows no score until the teacher has
         # decided every question: an AI suggestion they have not checked yet is
         # not a mark, and this is work the teacher marks.
-        if not submission.is_self_study and not (
-            results and all(r.is_finalised for r in results)
-        ):
+        if not submission.is_self_study and not attempt_service.is_marked(results):
             with st.container(border=True):
                 st.markdown(
                     f"**{parent.title}** · handed in "
-                    f"{submission.submitted_at.strftime('%d %b %Y')}"
+                    f"{local_time(submission.submitted_at).strftime('%d %b %Y')}"
                 )
                 st.caption(
                     ":material/hourglass_top: Waiting for your teacher to mark it."
@@ -179,7 +271,7 @@ def recent_work() -> None:
 
         header = (
             f"{'Mock exam: ' if submission.is_mock_exam else ''}{parent.title} · "
-            f"{submission.submitted_at.strftime('%d %b %Y')} · "
+            f"{local_time(submission.submitted_at).strftime('%d %b %Y')} · "
             + (f"{awarded:g}/{available:g}" if scored else "no score yet")
         )
         with st.expander(header, expanded=submission is recent[0]):
@@ -202,7 +294,7 @@ def recent_work() -> None:
                 view = student_safe_view(result, question)
 
                 number = attempt_service.question_number(parent, question)
-                st.markdown(f"**Q{number}.** {view['question_text']}")
+                st.markdown(f"**Q{number}.** {as_typed(view['question_text'])}")
                 score_col, detail_col = st.columns([1, 3])
                 with score_col:
                     if view["is_flagged"]:
@@ -224,14 +316,14 @@ def recent_work() -> None:
                 with detail_col:
                     if view["teacher_feedback"]:
                         st.markdown("*Your teacher's feedback*")
-                        st.markdown(view["teacher_feedback"])
+                        st.markdown(as_typed(view["teacher_feedback"]))
                     elif view["feedback"]:
                         st.markdown("*Feedback*")
-                        st.markdown(view["feedback"])
+                        st.markdown(as_typed(view["feedback"]))
                     if view["strengths"]:
                         st.markdown("*What went well*")
                         for item in view["strengths"]:
-                            st.markdown(f"- {item}")
+                            st.markdown(f"- {as_typed(item)}")
                     if view["error_labels"]:
                         st.markdown("*What to look at*")
                         badge_row(
@@ -240,7 +332,7 @@ def recent_work() -> None:
                         )
                     st.markdown("*Next steps*")
                     for pointer in view["pointers"]:
-                        st.markdown(f"- {pointer}")
+                        st.markdown(f"- {as_typed(pointer)}")
                 if index < len(results):
                     st.markdown("---")
 
@@ -262,17 +354,33 @@ if not assessments:
     privacy_notice()
     st.stop()
 
-labels = {
-    a.id: (
-        f"{a.title} · {a.assessment_type.label} · {a.topic}"
-        + (" · mine" if a.student_created else "")
+labels = distinct_labels(
+    {
+        a.id: (
+            f"{a.title} · {a.assessment_type.label} · {a.topic}"
+            + (" · mine" if a.student_created else "")
+        )
+        for a in assessments
+    },
+    {a.id: f"from {local_time(a.created_at):%d %b}" for a in assessments},
+)
+gone = gone_choice(labels, "student_home_set")
+if gone:
+    st.warning(
+        "The work you had open here has been removed or archived, so answers for "
+        "it can no longer be added. Pick another piece below.",
+        icon=":material/assignment_late:",
     )
-    for a in assessments
-}
-selected_id = st.selectbox(
-    "Which piece of work is this?",
-    options=list(labels.keys()),
-    format_func=lambda key: labels[key],
+    written = [
+        str(text)
+        for box, text in st.session_state.items()
+        if str(box).startswith(f"hand_in_{gone}_") and str(text).strip()
+    ]
+    if written:
+        st.caption("This is what you wrote. Copy it now if you want to keep it.")
+        st.code("\n\n".join(written), language=None, wrap_lines=True)
+selected_id = steady_selectbox(
+    "Which piece of work is this?", labels, key="student_home_set"
 )
 assessment = service.get_assessment(selected_id)
 if assessment is None:
@@ -285,6 +393,8 @@ if assessment.is_archived:
         "kept, but you cannot add another attempt.",
         icon=":material/archive:",
     )
+    st.divider()
+    recent_work()
     privacy_notice()
     st.stop()
 
@@ -318,10 +428,23 @@ if not assessment.is_gradable:
     # teacher marks them on Review Grading with their own answers (migration 014).
     handed_in = service.handed_in_work(student.id, assessment.id, my_submissions)
     if handed_in is not None:
+        marked = attempt_service.is_marked(
+            [r for r in my_results if r.submission_id == handed_in.id]
+        )
         st.success(
             f"You handed in **{assessment.title}** on "
-            f"{handed_in.submitted_at.strftime('%d %b %Y')}. Your teacher marks it, "
-            "and the mark shows under Your recent work once they have.",
+            f"{local_time(handed_in.submitted_at).strftime('%d %b %Y')}. "
+            + (
+                "Your teacher has marked it: see Your recent work below."
+                + (
+                    ""
+                    if handed_in.id in {s.id for s in newest_first[:RECENT_LIMIT]}
+                    else " Switch on Show older work there to find it."
+                )
+                if marked
+                else "Your teacher marks it, and the mark shows under Your recent "
+                "work once they have."
+            ),
             icon=":material/task_alt:",
         )
     else:
@@ -351,7 +474,8 @@ if not assessment.is_gradable:
             )
             hand_in_answers = {
                 question.id: st.text_area(
-                    f"Q{number}. ({question.max_marks:g} marks) {question.question_text}",
+                    f"Q{number}. ({question.max_marks:g} marks) "
+                    f"{as_typed(question.question_text)}",
                     height=120,
                     key=f"hand_in_{assessment.id}_{question.id}",
                     placeholder="Your answer, including your working.",
@@ -366,18 +490,17 @@ if not assessment.is_gradable:
                     "Add at least one answer before handing in.", icon=":material/error:"
                 )
             else:
+                work = service.build_submission(
+                    assessment_id=assessment.id,
+                    student_identifier=service.student_label(student.display_name),
+                    answers=hand_in_answers,
+                    questions=assessment.questions,
+                    student_id=student.id,
+                    # Not self-study: it goes to the teacher's Review queue.
+                    is_self_study=False,
+                )
                 try:
-                    service.save_submission(
-                        service.build_submission(
-                            assessment_id=assessment.id,
-                            student_identifier=service.student_label(student.display_name),
-                            answers=hand_in_answers,
-                            questions=assessment.questions,
-                            student_id=student.id,
-                            # Not self-study: it goes to the teacher's Review queue.
-                            is_self_study=False,
-                        )
-                    )
+                    _save_whole(work)
                 except Exception:  # noqa: BLE001 - shown plainly, never a traceback
                     st.error(
                         "Your work could not be handed in just now. Please try again "
@@ -424,7 +547,7 @@ if settled:
         for question in settled:
             standing = attempt_service.standing_for(state, question.id)
             number = assessment.questions.index(question) + 1
-            st.markdown(f"**Q{number}.** {question.question_text}")
+            st.markdown(f"**Q{number}.** {as_typed(question.question_text)}")
             st.caption(
                 f":material/check_circle: {standing.best_score:g}/"
                 f"{standing.max_marks:g} on attempt {standing.best_on_attempt}"
@@ -457,7 +580,10 @@ if state.is_exhausted:
 if state.can_attempt:
     with st.expander("See the questions"):
         for index, question in enumerate(assessment.questions, start=1):
-            st.markdown(f"**Q{index}. ({question.max_marks:g} marks)** {question.question_text}")
+            st.markdown(
+                f"**Q{index}. ({question.max_marks:g} marks)** "
+                f"{as_typed(question.question_text)}"
+            )
 
     # Available before an attempt as well as after one - a student who is stuck at
     # the start should not have to submit something wrong to get a pointer. A
@@ -498,7 +624,10 @@ if state.can_attempt:
             # stays Q4 once the earlier questions have dropped out.
             number = assessment.questions.index(question) + 1
             standing = attempt_service.standing_for(state, question.id)
-            label = f"Q{number}. ({question.max_marks:g} marks) {question.question_text}"
+            label = (
+                f"Q{number}. ({question.max_marks:g} marks) "
+                f"{as_typed(question.question_text)}"
+            )
             if standing and standing.has_been_attempted:
                 label += f"  ·  best so far {standing.best_score:g}/{standing.max_marks:g}"
             answers[question.id] = st.text_area(
@@ -582,7 +711,13 @@ if state.can_attempt:
         else f"Submit attempt {state.next_attempt_number}"
     )
 
-    if st.button(submit_label, type="primary"):
+    # The key ties a press to this set and attempt. Should the set go away, or the
+    # attempt be saved already, the press is dropped and not used on the next one.
+    if st.button(
+        submit_label,
+        type="primary",
+        key=f"answer_send_{assessment.id}_{state.next_attempt_number}",
+    ):
         if not (response_text or "").strip():
             st.error(
                 "Add your answers first - type them in or upload a readable file.",
@@ -607,43 +742,31 @@ if state.can_attempt:
                     teacher_awarded_score=teacher_mark,
                     attempt_number=state.next_attempt_number,
                 )
-                service.save_submission(submission)
+                _save_whole(submission)
             except PydanticValidationError as exc:
                 st.error("That could not be saved:", icon=":material/error:")
                 for issue in exc.errors():
                     st.markdown(f"- {issue['msg']}")
+            except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+                st.error(
+                    "Your work could not be added just now. Please try again in a "
+                    "minute.",
+                    icon=":material/error:",
+                )
             else:
                 try:
-                    # Only the outstanding questions are marked. A question
-                    # already settled keeps the result that settled it.
-                    outcomes = grade_submission_outcomes(
-                        assessment.questions,
-                        submission.submission_text,
-                        submission.id,
-                        answers=submission.answers or None,
-                        only_question_ids=[q.id for q in outstanding],
-                    )
-                    for outcome in outcomes:
-                        service.save_grading_result(outcome.result)
+                    _mark(submission, assessment)
                 except Exception:  # noqa: BLE001 - shown plainly, never a traceback
-                    # Saved but not marked, the work would still use up an
-                    # attempt and be missing from "Your recent work". It is
-                    # taken back out so trying again starts clean.
-                    try:
+                    # Taken back out, so that trying again starts clean. If that
+                    # fails too, the next run marks it.
+                    with suppress(Exception):
                         service.delete_submission(submission.id)
-                    except Exception:  # noqa: BLE001 - best effort
-                        pass
                     st.error(
                         "Your work could not be marked just now, so it has not been "
                         "added. Please try again in a minute.",
                         icon=":material/error:",
                     )
                 else:
-                    st.session_state.pop(EXTRACTED_KEY, None)
-                    st.session_state[FLASH_KEY] = "Added. Your estimate is below."
-                    st.session_state[AI_BUSY_KEY] = any(
-                        o.ai_was_unavailable for o in outcomes
-                    )
                     st.rerun()
 
 st.divider()

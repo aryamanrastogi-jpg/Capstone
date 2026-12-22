@@ -10,29 +10,29 @@ from typing import Sequence
 
 import streamlit as st
 
-from components.layout import hint_note
+from components.layout import as_typed, hint_note
 from models.guidance import Guidance
 
 
 def guidance_block(guidance: Guidance, number: int | None = None) -> None:
     """Draw the guidance for one question."""
     heading = f"**Q{number}.** " if number is not None else ""
-    st.markdown(f"{heading}{guidance.question_text}")
+    st.markdown(f"{heading}{as_typed(guidance.question_text)}")
     st.caption(f":material/category: Read as: {guidance.shape}")
 
     hint_note("How to go at it")
     for step_number, step in enumerate(guidance.approach, start=1):
-        st.markdown(f"{step_number}. {step}")
+        st.markdown(f"{step_number}. {as_typed(step)}")
 
     if guidance.include:
         st.markdown("*What a full answer contains*")
         for item in guidance.include:
-            st.markdown(f"- {item}")
+            st.markdown(f"- {as_typed(item)}")
 
     if guidance.watch_out_for:
         st.markdown("*Easy marks to lose*")
         for item in guidance.watch_out_for:
-            st.markdown(f"- {item}")
+            st.markdown(f"- {as_typed(item)}")
 
 
 def guidance_list(items: Sequence[Guidance], numbers: Sequence[int] | None = None) -> None:

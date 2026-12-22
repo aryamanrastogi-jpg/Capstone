@@ -57,6 +57,8 @@ class MockExam(BaseModel):
     ai_marked: bool = False
     # The self-study records the result was saved as; empty until saved.
     saved_submission_ids: List[str] = Field(default_factory=list)
+    # Records of a save that was stopped or failed; removed before the next try.
+    unfinished_submission_ids: List[str] = Field(default_factory=list)
     save_failed: bool = False
 
     @property

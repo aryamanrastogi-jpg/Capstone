@@ -25,7 +25,7 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from models import Assessment, GradingResult, Submission
 from models.grading import rating_for
@@ -92,8 +92,12 @@ def build_report(
     results: Sequence[GradingResult],
     assessments: Sequence[Assessment],
     submissions: Sequence[Submission],
+    names: Optional[Mapping[str, str]] = None,
 ) -> Report:
     """Collect official rows plus a per-assessment class summary.
+
+    `names` is what to call a set or a student, by id. Without it, two students
+    with one name (or two sets with one title) were merged into one.
 
     Results whose submission or assessment is not in the given lists are left
     out: the caller passes only what the viewer may see, and a row with no
@@ -102,7 +106,8 @@ def build_report(
     subs = {s.id: s for s in submissions}
     by_id = {a.id: a for a in assessments}
 
-    rows: List[ReportRow] = []
+    names = names or {}
+    keyed: List[Tuple[tuple, ReportRow]] = []
     awaiting = flagged = 0
     for result in results:
         submission = subs.get(result.submission_id)
@@ -116,10 +121,16 @@ def build_report(
                 awaiting += 1
             continue
         question = assessment.get_question(result.question_id)
-        rows.append(
+        student = names.get(submission.student_id or "", submission.student_identifier)
+        title = names.get(assessment.id, assessment.title)
+        questions = assessment.questions
+        # Each piece of work on its own, its questions in the order of the set.
+        place = questions.index(question) if question else len(questions)
+        order = (student, title, submission.submitted_at.timestamp(), submission.id, place)
+        row = (
             ReportRow(
-                student=submission.student_identifier,
-                assessment=assessment.title,
+                student=student,
+                assessment=title,
                 question=question.question_text if question else result.question_id,
                 score=float(result.final_score or 0.0),
                 max_marks=float(result.max_marks),
@@ -129,8 +140,9 @@ def build_report(
                 review_state=result.review_status.label,
             )
         )
+        keyed.append((order, row))
 
-    rows.sort(key=lambda r: (r.student, r.assessment))
+    rows = [row for _, row in sorted(keyed, key=lambda pair: pair[0])]
     return Report(rows, _summarise(rows), awaiting, flagged)
 
 

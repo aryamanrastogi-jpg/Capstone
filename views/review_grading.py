@@ -11,7 +11,17 @@ from typing import List
 
 import streamlit as st
 
-from components.layout import ai_disclaimer, empty_state, how_it_works, page_header, privacy_notice
+from components.layout import (
+    ai_disclaimer,
+    as_typed,
+    distinct_labels,
+    empty_state,
+    how_it_works,
+    local_time,
+    page_header,
+    privacy_notice,
+    steady_selectbox,
+)
 from components.navigation import goto
 from components.report_downloads import report_downloads
 from components.status_badges import (
@@ -20,7 +30,6 @@ from components.status_badges import (
     review_status_label,
 )
 from models import GradingResult, ReviewStatus, Submission
-from models.grading import rating_for
 from services import assessment_service as service
 from services import attempt_service
 from services import state as store
@@ -29,6 +38,8 @@ from services.grading_service import apply_teacher_decision, grade_submission_ou
 
 # Set when the last grading ran without the AI; shown once after the rerun.
 AI_BUSY_KEY = "review_grading_ai_busy"
+# How often the score and feedback boxes of a result have been drawn afresh.
+REDRAWN_KEY = "review_grading_redrawn"
 
 
 # ---------------------------------------------------------------------------
@@ -49,16 +60,23 @@ def _submission_label(
     return f"{submission.student_identifier} · {title} · {progress}"
 
 
+def _box_key(box: str, result: GradingResult) -> str:
+    name = f"{result.submission_id}_{result.question_id}"
+    return f"{box}_{name}_{st.session_state.get(REDRAWN_KEY, {}).get(name, 0)}"
+
+
 def _forget_edits(result: GradingResult) -> None:
-    """Drop the score and feedback boxes' own state for this result.
+    """Draw the score and feedback boxes afresh, from the saved decision.
 
     The boxes are keyed, so Streamlit keeps whatever was last typed in them and
     ignores `value=`. After Accept that would leave abandoned edits on screen
     next to an approved AI score - and a later "Save my edits" would quietly
-    record them. Dropping the keys redraws the boxes from the saved decision.
+    record them. Dropping the state is not enough: the browser goes on showing
+    what was typed for as long as the key stays the same.
     """
-    for prefix in ("score", "feedback"):
-        st.session_state.pop(f"{prefix}_{result.submission_id}_{result.question_id}", None)
+    redrawn = st.session_state.setdefault(REDRAWN_KEY, {})
+    name = f"{result.submission_id}_{result.question_id}"
+    redrawn[name] = redrawn.get(name, 0) + 1
 
 
 def _save_decision(
@@ -66,10 +84,21 @@ def _save_decision(
     score: float | None,
     feedback: str | None,
     status: ReviewStatus,
-) -> None:
-    """Record a teacher decision, then persist it."""
-    apply_teacher_decision(result, status=status, score=score, feedback=feedback)
-    service.save_grading_result(result)
+) -> bool:
+    """Record a teacher decision, then persist it. False if it was not saved."""
+    # On a copy, so that a failed save does not leave the card saying "Approved".
+    decided = apply_teacher_decision(
+        result.model_copy(), status=status, score=score, feedback=feedback
+    )
+    try:
+        service.save_grading_result(decided)
+    except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+        st.error(
+            "Your decision could not be saved just now. Please try again in a minute.",
+            icon=":material/error:",
+        )
+        return False
+    return True
 
 
 # Teacher-only page. Navigation already keeps students out; this is the second
@@ -144,7 +173,12 @@ def _has_pending(submission_id: str) -> bool:
     return (not results) or any(not r.is_finalised for r in results)
 
 
-candidates = [s for s in submissions if (not only_pending) or _has_pending(s.id)]
+# Oldest first. The database returns them in no fixed order, and the one just
+# marked used to jump to the end of the list.
+candidates = sorted(
+    (s for s in submissions if (not only_pending) or _has_pending(s.id)),
+    key=lambda s: s.submitted_at,
+)
 
 if not candidates:
     st.success(
@@ -157,17 +191,16 @@ if not candidates:
     privacy_notice()
     st.stop()
 
-labels = {
-    s.id: _submission_label(s, results_by_submission.get(s.id, []), titles)
-    for s in candidates
-}
+labels = distinct_labels(
+    {
+        s.id: _submission_label(s, results_by_submission.get(s.id, []), titles)
+        for s in candidates
+    },
+    {s.id: f"{local_time(s.submitted_at):%d %b, %H:%M}" for s in candidates},
+)
 
 with sub_col:
-    selected_id = st.selectbox(
-        "Submission",
-        options=list(labels),
-        format_func=labels.__getitem__,
-    )
+    selected_id = steady_selectbox("Submission", labels, key="review_grading_submission")
 
 submission = service.get_submission(selected_id)
 if submission is None:
@@ -185,7 +218,9 @@ if assessment is None:
 # ---------------------------------------------------------------------------
 # Ensure grading results exist
 # ---------------------------------------------------------------------------
-results = service.list_grading_results(submission.id)
+results = attempt_service.in_question_order(
+    assessment, service.list_grading_results(submission.id)
+)
 if st.session_state.pop(AI_BUSY_KEY, False):
     st.warning(
         "The AI marker was unavailable (busy, or over its free daily limit), so "
@@ -194,17 +229,25 @@ if st.session_state.pop(AI_BUSY_KEY, False):
     )
 if not results:
     st.info("This submission has not been graded yet.", icon=":material/info:")
-    if st.button("Grade this submission", type="primary"):
-        outcomes = grade_submission_outcomes(
-            assessment.questions,
-            submission.submission_text,
-            submission.id,
-            answers=submission.answers or None,
-        )
-        for outcome in outcomes:
-            service.save_grading_result(outcome.result)
-        st.session_state[AI_BUSY_KEY] = any(o.ai_was_unavailable for o in outcomes)
-        st.rerun()
+    # Keyed by the work, so a press is never used on another student's.
+    if st.button("Grade this submission", type="primary", key=f"grade_{submission.id}"):
+        try:
+            with st.spinner("Marking the response. This can take a minute..."):
+                outcomes = grade_submission_outcomes(
+                    assessment.questions,
+                    submission.submission_text,
+                    submission.id,
+                    answers=submission.answers or None,
+                )
+                service.save_grading_results([o.result for o in outcomes])
+        except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+            st.error(
+                "This could not be graded just now. Please try again in a minute.",
+                icon=":material/error:",
+            )
+        else:
+            st.session_state[AI_BUSY_KEY] = any(o.ai_was_unavailable for o in outcomes)
+            st.rerun()
     st.stop()
 
 st.divider()
@@ -216,7 +259,7 @@ head_left, head_right = st.columns([3, 1])
 with head_left:
     st.header(f"{submission.student_identifier} · {assessment.title}")
     st.caption(
-        f"Submitted {submission.submitted_at.strftime('%d %b %Y, %H:%M')} · "
+        f"Submitted {local_time(submission.submitted_at).strftime('%d %b %Y, %H:%M')} · "
         f"Source: {submission.uploaded_filename or 'typed / pasted'}"
     )
 with head_right:
@@ -268,7 +311,7 @@ for result in results:
         with badge_col:
             review_status_badge(result.review_status)
 
-        st.markdown(f"**Question:** {question.question_text}")
+        st.markdown(f"**Question:** {as_typed(question.question_text)}")
 
         if submission.is_segmented:
             st.markdown("**Their answer to this question**")
@@ -281,10 +324,13 @@ for result in results:
         ref_left, ref_right = st.columns(2)
         with ref_left:
             st.markdown("**Model answer**")
-            st.info(question.model_answer)
+            st.info(as_typed(question.model_answer))
         with ref_right:
             st.markdown("**Marking criteria**")
-            st.info(question.marking_criteria or "No marking criteria were provided.")
+            st.info(
+                as_typed(question.marking_criteria)
+                or "No marking criteria were provided."
+            )
 
         # --- AI recommendation ---
         st.markdown("**AI recommendation** (not final)")
@@ -294,15 +340,12 @@ for result in results:
                 "Suggested score",
                 f"{result.suggested_score:g} / {result.max_marks:g}",
             )
-            st.caption(
-                f"Student sees {rating_for(result.suggested_score, result.max_marks)}/5 "
-                "until you decide."
-            )
+            st.caption("The student sees no score until you have decided every question.")
             confidence_badge(result.confidence)
         with rec_b:
             st.markdown("*What the response got right*")
             for item in result.correct_elements:
-                st.markdown(f"- {item}")
+                st.markdown(f"- {as_typed(item)}")
 
             st.markdown("*Errors detected*")
             if not result.errors:
@@ -310,12 +353,12 @@ for result in results:
             else:
                 for error in result.errors:
                     st.markdown(
-                        f"- **{error.error_type.label}** — {error.explanation}"
+                        f"- **{error.error_type.label}** — {as_typed(error.explanation)}"
                     )
 
         st.markdown("**Suggested student feedback**")
-        st.success(result.student_feedback)
-        st.caption(f":material/psychology: Note for you: {result.teacher_note}")
+        st.success(as_typed(result.student_feedback))
+        st.caption(f":material/psychology: Note for you: {as_typed(result.teacher_note)}")
 
         st.markdown("---")
 
@@ -336,7 +379,7 @@ for result in results:
                 max_value=float(result.max_marks),
                 value=float(default_score),
                 step=0.5,
-                key=f"score_{result.submission_id}_{result.question_id}",
+                key=_box_key("score", result),
                 help=f"Must be between 0 and {result.max_marks:g}.",
             )
         with feedback_col:
@@ -344,7 +387,7 @@ for result in results:
                 "Feedback the student will see",
                 value=default_feedback,
                 height=120,
-                key=f"feedback_{result.submission_id}_{result.question_id}",
+                key=_box_key("feedback", result),
             )
 
         accept_col, save_col, flag_col = st.columns(3)
@@ -356,14 +399,14 @@ for result in results:
             width="stretch",
             help="Approve the AI score and feedback without changes.",
         ):
-            _save_decision(
+            if _save_decision(
                 result,
                 score=result.suggested_score,
                 feedback=result.student_feedback,
                 status=ReviewStatus.APPROVED,
-            )
-            _forget_edits(result)
-            st.rerun()
+            ):
+                _forget_edits(result)
+                st.rerun()
 
         if save_col.button(
             "Save my edits",
@@ -373,13 +416,13 @@ for result in results:
             help="Record the score and feedback exactly as you have written them above.",
         ):
             # The service decides whether this counts as APPROVED or EDITED.
-            _save_decision(
+            if _save_decision(
                 result,
                 score=teacher_score,
                 feedback=teacher_feedback,
                 status=ReviewStatus.EDITED,
-            )
-            st.rerun()
+            ):
+                st.rerun()
 
         if flag_col.button(
             "Flag for review",
@@ -389,8 +432,10 @@ for result in results:
         ):
             # The draft stays: a flagged result is parked to come back to, and
             # the teacher's half-finished edits are the context for that.
-            _save_decision(result, score=None, feedback=None, status=ReviewStatus.FLAGGED)
-            st.rerun()
+            if _save_decision(
+                result, score=None, feedback=None, status=ReviewStatus.FLAGGED
+            ):
+                st.rerun()
 
         if result.is_reviewed:
             final = result.final_score

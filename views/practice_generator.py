@@ -17,7 +17,15 @@ import hashlib
 
 import streamlit as st
 
-from components.layout import hint_note, how_it_works, page_header, privacy_notice
+from components.layout import (
+    as_typed,
+    hint_note,
+    how_it_works,
+    page_header,
+    privacy_notice,
+    steady_selectbox,
+    student_labels,
+)
 from models import ErrorType
 from services import analytics_service as analytics
 from services import assessment_service as service
@@ -68,23 +76,17 @@ elif _is_student:
 else:
     _visible = service.list_assessments_for_teacher()
     roster = service.list_students_for_teacher(_viewer.id)
-    # Keyed by id, not display name: two students can share a name.
-    _names = [u.display_name for u in roster]
-    choices = {None: "Whole class"}
-    for u in roster:
-        choices[u.id] = (
-            f"{u.display_name} ({u.id})" if _names.count(u.display_name) > 1 else u.display_name
-        )
-    who_id = st.selectbox(
+    choices = {"": "Whole class", **student_labels(_viewer.id, roster)}
+    who_id = steady_selectbox(
         "Whose results should the practice target?",
-        list(choices.keys()),
-        format_func=lambda key: choices[key],
+        choices,
+        key="practice_target",
         help="Only results you have reviewed count - unreviewed AI suggestions are left out.",
     )
     frame = analytics.results_dataframe(
         service.list_grading_results(), _visible, service.list_submissions()
     )
-    if who_id is not None:
+    if who_id:
         frame = frame[frame["student_id"] == who_id]
         whose = f"{choices[who_id]}'s"
     else:
@@ -159,7 +161,7 @@ def _render_attempt(question) -> None:
 
 def _render_question(question, reason: str = "") -> None:
     with st.container(border=True):
-        st.markdown(f"**Question {question.number}.** {question.question_text}")
+        st.markdown(f"**Question {question.number}.** {as_typed(question.question_text)}")
         st.caption(
             f"{question.topic} · {question.difficulty} · focus: {question.error_focus}"
         )
@@ -167,8 +169,8 @@ def _render_question(question, reason: str = "") -> None:
             st.markdown(f":material/target: **Why this question:** {reason}")
         with st.expander("Method pointer"):
             hint_note("How to go at it")
-            st.markdown(question.method_hint)
-            st.markdown(f"**Focus:** {question.skill_focus}")
+            st.markdown(as_typed(question.method_hint))
+            st.markdown(f"**Focus:** {as_typed(question.skill_focus)}")
         _render_attempt(question)
 
 

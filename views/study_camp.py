@@ -15,11 +15,22 @@ TRY CHANGING THIS
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import plotly.graph_objects as go
 import streamlit as st
 
 from components import charts
-from components.layout import empty_state, how_it_works, metric_row, page_header, privacy_notice
+from components.layout import (
+    as_typed,
+    empty_state,
+    how_it_works,
+    local_time,
+    metric_row,
+    page_header,
+    plain_error,
+    privacy_notice,
+)
 from components.navigation import goto
 from services import analytics_service as analytics
 from services import assessment_service as service
@@ -29,6 +40,7 @@ from utils import palette
 
 TEAL = palette.PRIMARY
 NAVY = palette.PRIMARY_DARK
+SAVE_FAILED = "Your camp could not be saved just now. Please try again in a minute."
 
 student = store.get_current_user()
 if student is None or not student.is_student:
@@ -124,6 +136,8 @@ if camp is None:
         "Topics to drill",
         options=options,
         default=suggested,
+        # Without a key, a mark saved at that moment put the suggestions back.
+        key="study_camp_topics",
         help="Weakest topics are pre-selected. You can override them.",
     )
     duration = st.slider(
@@ -164,12 +178,15 @@ if camp is None:
                     frame=frame,
                     topics=chosen,
                     duration_days=duration,
+                    # The student's own date: the server's can be a day behind.
+                    started_on=local_time(datetime.now().astimezone()).date(),
                 )
         except ValueError as exc:
             st.error(str(exc), icon=":material/error:")
         else:
-            service.save_study_camp(new_camp)
-            st.rerun()
+            with plain_error(SAVE_FAILED):
+                service.save_study_camp(new_camp)
+                st.rerun()
 
     privacy_notice()
     st.stop()
@@ -188,8 +205,9 @@ with head_a:
     )
 with head_b:
     if st.button("Start over", width="stretch", help="Delete this camp and build a new one."):
-        service.delete_study_camp(camp.id)
-        st.rerun()
+        with plain_error(SAVE_FAILED):
+            service.delete_study_camp(camp.id)
+            st.rerun()
     if st.button("Take a mock exam", width="stretch", help="A timed paper on your camp topics."):
         goto("Mock Exam")
 
@@ -273,14 +291,14 @@ for session in camp.sessions:
         st.caption(session.skill_focus)
 
         for number, question in enumerate(session.questions, start=1):
-            st.markdown(f"**{number}.** {question}")
+            st.markdown(f"**{number}.** {as_typed(question)}")
 
         with st.expander("Stuck? Show the method hints"):
             st.caption(
                 "These are method reminders, not worked answers - try the question first."
             )
             for number, hint in enumerate(session.method_hints, start=1):
-                st.markdown(f"**{number}.** {hint}")
+                st.markdown(f"**{number}.** {as_typed(hint)}")
 
         st.markdown("---")
         if session.completed:
@@ -289,9 +307,10 @@ for session in camp.sessions:
                 icon=":material/check_circle:",
             )
             if st.button("Change my answer", key=f"reopen_{camp.id}_{session.day}"):
-                camps.reopen_session(camp, session.day)
-                service.save_study_camp(camp)
-                st.rerun()
+                with plain_error(SAVE_FAILED):
+                    camps.reopen_session(camp, session.day)
+                    service.save_study_camp(camp)
+                    st.rerun()
         else:
             score = st.number_input(
                 "How many did you get right?",
@@ -311,7 +330,8 @@ for session in camp.sessions:
                 except ValueError as exc:
                     st.error(str(exc), icon=":material/error:")
                 else:
-                    service.save_study_camp(camp)
-                    st.rerun()
+                    with plain_error(SAVE_FAILED):
+                        service.save_study_camp(camp)
+                        st.rerun()
 
 privacy_notice()

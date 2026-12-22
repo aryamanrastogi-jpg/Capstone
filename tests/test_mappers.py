@@ -98,7 +98,8 @@ def test_assessment_round_trips(assessment: Assessment) -> None:
     assert restored.assessment_type is assessment.assessment_type
     assert restored.owner_id == assessment.owner_id
     assert restored.student_created == assessment.student_created
-    assert restored.created_at == assessment.created_at
+    # The same moment: it is saved with its time zone.
+    assert restored.created_at == assessment.created_at.astimezone()
     assert restored.max_marks == assessment.max_marks
     assert [q.id for q in restored.questions] == [q.id for q in assessment.questions]
     assert [q.model_answer for q in restored.questions] == [
@@ -172,7 +173,7 @@ def test_submission_round_trips(submission: Submission) -> None:
     assert restored.submission_text == submission.submission_text
     assert restored.answers == submission.answers
     assert restored.uploaded_filename == submission.uploaded_filename
-    assert restored.submitted_at == submission.submitted_at
+    assert restored.submitted_at == submission.submitted_at.astimezone()
     assert restored.status is submission.status
     assert restored.student_id == submission.student_id
     assert restored.is_self_study == submission.is_self_study

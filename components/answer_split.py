@@ -10,6 +10,7 @@ from typing import Dict, Iterable, Optional, Sequence
 
 import streamlit as st
 
+from components.layout import as_typed
 from models import Question
 from services.answer_splitter import split_answers
 
@@ -68,7 +69,7 @@ def split_answer_editor(
         if wanted is not None and question.id not in wanted:
             continue
         answers[question.id] = st.text_area(
-            f"Q{number}. {_shorten(question.question_text)}",
+            f"Q{number}. {as_typed(_shorten(question.question_text))}",
             value=split.answers.get(question.id, ""),
             height=110,
             key=f"{key_prefix}_{question.id}_{digest}",

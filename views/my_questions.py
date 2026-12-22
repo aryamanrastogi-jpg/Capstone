@@ -23,7 +23,14 @@ import pandas as pd
 import streamlit as st
 from pydantic import ValidationError as PydanticValidationError
 
-from components.layout import empty_state, page_header, privacy_notice
+from components.layout import (
+    as_typed,
+    empty_state,
+    local_time,
+    page_header,
+    plain_error,
+    privacy_notice,
+)
 from components.navigation import goto
 from components.question_import import import_panel
 from components.question_set_editor import (
@@ -41,6 +48,7 @@ EDITOR_KEY = "my_questions_rows"
 EDITOR_WIDGET_KEY = "mq_editor"
 EDITOR_GENERATION_KEY = "mq_editor_generation"
 IMPORT_KEY = "mq_import"
+SAVE_FAILED = "This could not be saved just now. Please try again in a minute."
 FLASH_KEY = "my_questions_flash"
 RESET_AFTER_SAVE_KEY = "my_questions_reset_after_save"
 CONFIRM_DELETE_KEY = "my_questions_confirm_delete"
@@ -242,6 +250,8 @@ if save_clicked:
                 st.markdown(f"- **{field}**: {issue['msg']}")
         except ValueError as exc:
             st.error(str(exc), icon=":material/error:")
+        except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+            st.error(SAVE_FAILED, icon=":material/error:")
         else:
             # Rerun straight away so the form is cleared now, not on the next
             # click - otherwise a second press of Save met an emptied form and
@@ -287,7 +297,7 @@ for assessment in sorted(mine, key=lambda a: a.created_at, reverse=True):
                 f"{assessment.topic} · {assessment.assessment_type.label} · "
                 f"{assessment.question_count} question{'s' if assessment.question_count != 1 else ''} · "
                 f"{assessment.max_marks:g} marks · "
-                f"saved {assessment.created_at.strftime('%d %b %Y')}"
+                f"saved {local_time(assessment.created_at).strftime('%d %b %Y')}"
             )
             if assessment.is_gradable:
                 st.caption(":material/check_circle: Ready to score.")
@@ -311,8 +321,9 @@ for assessment in sorted(mine, key=lambda a: a.created_at, reverse=True):
                 "a copy. Your answers and your scores are never shared.",
             )
             if shared != assessment.is_shared:
-                service.set_shared(assessment.id, shared)
-                st.rerun()
+                with plain_error(SAVE_FAILED):
+                    service.set_shared(assessment.id, shared)
+                    st.rerun()
         with action_col:
             edit_button(assessment)
             # Destructive, so it takes two clicks: Delete, then confirm.
@@ -359,15 +370,16 @@ else:
                     for index, question in enumerate(assessment.questions, start=1):
                         st.markdown(
                             f"**Q{index}. ({question.max_marks:g} marks)** "
-                            f"{question.question_text}"
+                            f"{as_typed(question.question_text)}"
                         )
             with action_col:
                 if st.button(
                     "Take a copy", key=f"copy_{assessment.id}", width="stretch"
                 ):
-                    copy = service.copy_assessment_to(assessment, student.id)
-                    st.session_state[FLASH_KEY] = f"Copied **{copy.title}** into your sets."
-                    st.rerun()
+                    with plain_error(SAVE_FAILED):
+                        copy = service.copy_assessment_to(assessment, student.id)
+                        st.session_state[FLASH_KEY] = f"Copied **{copy.title}** into your sets."
+                        st.rerun()
 
 if st.button("Go to My Work", type="primary"):
     goto("My Work")

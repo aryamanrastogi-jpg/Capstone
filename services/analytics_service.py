@@ -161,9 +161,14 @@ def student_dataframe(
 
     Scoped by `student_id` rather than filtered in the page, so a student can
     never be shown another student's work by accident.
+
+    Work handed in to the teacher counts only once every question is decided,
+    the same rule as My Work, which shows no score until then. With the
+    unchecked AI marks left in, the average and weakest topic gave them away.
     """
     own = [s for s in submissions if s.student_id == student_id]
-    own_ids = {s.id for s in own}
+    undecided = {r.submission_id for r in results if not r.is_finalised}
+    own_ids = {s.id for s in own if s.is_self_study or s.id not in undecided}
     own_results = [r for r in results if r.submission_id in own_ids]
     return results_dataframe(own_results, assessments, own, include_estimates=True)
 

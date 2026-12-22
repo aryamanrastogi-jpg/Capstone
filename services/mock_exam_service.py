@@ -202,7 +202,9 @@ def save_to_history(
     on, or settle questions in, the sets it borrowed from.
 
     All or nothing: if any write fails, the records already written are taken
-    back out and the error is raised. Returns the new records' ids.
+    back out and the error is raised. A record that could not be, or that was
+    left by a click which stopped the page, goes first on the next try, so the
+    paper is never there twice. Returns the new records' ids.
     """
     if not exam.is_submitted:
         raise ValueError("Hand the paper in before saving it.")
@@ -217,7 +219,10 @@ def save_to_history(
         if set_id and item.question.id in results_by_question:
             groups.setdefault(set_id, []).append(item)
 
-    saved: List[str] = []
+    started = exam.unfinished_submission_ids
+    for submission_id in list(started):
+        assessment_service.delete_submission(submission_id)
+        started.remove(submission_id)
     try:
         for set_id, items in groups.items():
             submission = assessment_service.build_submission(
@@ -230,23 +235,27 @@ def save_to_history(
                 is_self_study=True,
             )
             submission.submitted_at = exam.submitted_at or datetime.now()
-            assessment_service.save_submission(submission)
-            saved.append(submission.id)
-            for item in items:
-                result = results_by_question[item.question.id]
-                assessment_service.save_grading_result(
-                    result.model_copy(update={"submission_id": submission.id})
-                )
+            started.append(submission.id)
+            assessment_service.save_new_submission(submission)
+            assessment_service.save_grading_results(
+                [
+                    results_by_question[item.question.id].model_copy(
+                        update={"submission_id": submission.id}
+                    )
+                    for item in items
+                ]
+            )
     except Exception:
-        for submission_id in saved:
+        for submission_id in list(started):
             try:
                 assessment_service.delete_submission(submission_id)
             except Exception:  # noqa: BLE001 - best effort; the first error matters
-                pass
+                continue
+            started.remove(submission_id)
         raise
-    exam.saved_submission_ids = saved
+    exam.saved_submission_ids, exam.unfinished_submission_ids = started, []
     exam.save_failed = False
-    return saved
+    return exam.saved_submission_ids
 
 
 def _percentage(results: Sequence[GradingResult]) -> Optional[float]:

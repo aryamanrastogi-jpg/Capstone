@@ -24,7 +24,13 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from components.layout import empty_state, page_header, privacy_notice
+from components.layout import (
+    empty_state,
+    page_header,
+    plain_error,
+    privacy_notice,
+    student_labels,
+)
 from components.layout import plain as _plain
 from models import CLASS_NAME_MAX_CHARS
 from services import assessment_service, roster_service
@@ -38,6 +44,7 @@ if user is None:
     st.stop()
 
 NOTICE = "_roster_notice"
+SAVE_FAILED = "That could not be saved just now. Please try again in a minute."
 
 
 def _notice_and_rerun(message: str) -> None:
@@ -65,8 +72,9 @@ def _class_card(classroom, size: int) -> None:
             type="secondary" if classroom.code else "primary",
             width="stretch",
         ):
-            new_code = roster_service.rotate_class_code(user.id, classroom.id)
-            _notice_and_rerun(f"New code for {classroom.name}: {new_code}")
+            with plain_error(SAVE_FAILED):
+                new_code = roster_service.rotate_class_code(user.id, classroom.id)
+                _notice_and_rerun(f"New code for {classroom.name}: {new_code}")
 
         with st.expander("Rename or delete"):
             with st.form(f"rename_{classroom.id}"):
@@ -77,20 +85,24 @@ def _class_card(classroom, size: int) -> None:
                     key=f"class_name_{classroom.id}",
                 )
                 if st.form_submit_button("Rename"):
-                    outcome = roster_service.rename_class(user.id, classroom.id, new_name)
-                    if outcome.ok:
-                        _notice_and_rerun(outcome.message)
-                    st.error(outcome.message, icon=":material/error:")
+                    with plain_error(SAVE_FAILED):
+                        outcome = roster_service.rename_class(
+                            user.id, classroom.id, new_name
+                        )
+                        if outcome.ok:
+                            _notice_and_rerun(outcome.message)
+                        st.error(outcome.message, icon=":material/error:")
             if st.button(
                 "Delete class",
                 key=f"delete_{classroom.id}",
                 disabled=size > 0,
                 help="Only an empty class can be deleted." if size else None,
             ):
-                outcome = roster_service.delete_class(user.id, classroom.id)
-                if outcome.ok:
-                    _notice_and_rerun(outcome.message)
-                st.error(outcome.message, icon=":material/error:")
+                with plain_error(SAVE_FAILED):
+                    outcome = roster_service.delete_class(user.id, classroom.id)
+                    if outcome.ok:
+                        _notice_and_rerun(outcome.message)
+                    st.error(outcome.message, icon=":material/error:")
 
 
 def _teacher_view() -> None:
@@ -117,8 +129,9 @@ def _teacher_view() -> None:
                 "and a class called \"My class\" is made for you."
             )
             if st.button("Issue a class code", type="primary", width="stretch"):
-                new_code = roster_service.rotate_class_code(user.id)
-                _notice_and_rerun(f"New class code: {new_code}")
+                with plain_error(SAVE_FAILED):
+                    new_code = roster_service.rotate_class_code(user.id)
+                    _notice_and_rerun(f"New class code: {new_code}")
         for classroom in classes:
             _class_card(classroom, sum(1 for s in roster if s.class_id == classroom.id))
 
@@ -134,10 +147,11 @@ def _teacher_view() -> None:
                 placeholder="e.g. Year 9 Maths",
             )
             if st.form_submit_button("Add class"):
-                outcome = roster_service.create_class(user.id, new_class)
-                if outcome.ok:
-                    _notice_and_rerun(outcome.message)
-                st.error(outcome.message, icon=":material/error:")
+                with plain_error(SAVE_FAILED):
+                    outcome = roster_service.create_class(user.id, new_class)
+                    if outcome.ok:
+                        _notice_and_rerun(outcome.message)
+                    st.error(outcome.message, icon=":material/error:")
 
     with left:
         st.markdown(f"## Students ({len(roster)})")
@@ -193,16 +207,26 @@ def _teacher_view() -> None:
                 "It stops their work appearing in your class views, and stops "
                 "your assessments appearing for them."
             )
+            # Two students can share a name: their class, year and school (the
+            # columns above) tell them apart.
+            students = student_labels(user.id, roster)
+            # Starts empty. With the first student already chosen, a student
+            # joining at that moment got the first one removed instead.
             chosen = st.selectbox(
                 "Student",
-                options=[s.id for s in roster],
-                format_func=lambda sid: next(
-                    s.display_name for s in roster if s.id == sid
-                ),
+                options=list(students),
+                index=None,
+                format_func=students.__getitem__,
+                placeholder="Choose a student",
+                key="my_class_remove",
             )
             if st.button("Remove from class"):
-                outcome = roster_service.remove_from_roster(user.id, chosen)
-                _notice_and_rerun(outcome.message)
+                if chosen is None:
+                    st.error("Choose a student first.", icon=":material/error:")
+                else:
+                    with plain_error(SAVE_FAILED):
+                        outcome = roster_service.remove_from_roster(user.id, chosen)
+                        _notice_and_rerun(outcome.message)
 
 
 # --------------------------------------------------------------------------
@@ -234,8 +258,9 @@ def _student_view() -> None:
                 "assessments stop appearing for you."
             )
             if st.button("Leave class"):
-                outcome = roster_service.leave_class(user.id)
-                _notice_and_rerun(outcome.message)
+                with plain_error(SAVE_FAILED):
+                    outcome = roster_service.leave_class(user.id)
+                    _notice_and_rerun(outcome.message)
         return
 
     st.info(

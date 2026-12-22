@@ -507,6 +507,29 @@ def save_submission(submission: Submission) -> Submission:
     return get_repository().save_submission(submission)
 
 
+def save_new_submission(submission: Submission) -> Submission:
+    """Save a new piece of work, whole or not at all.
+
+    The database takes the work and its answers in two requests. When only the
+    second failed, the student was told it could not be handed in, but the work
+    was already there: trying again said "You handed in", without the answers.
+    So a failed save is taken back out before the error is raised. Only for new
+    work: a piece that was saved before would be deleted.
+    The database lets only the student take work back, so a teacher's upload that
+    fails half-way leaves its first half behind, until Confirm is pressed again
+    and Upload Responses saves the same piece over it.
+    """
+    repository = get_repository()
+    try:
+        return repository.save_submission(submission)
+    except Exception:
+        try:
+            repository.delete_submission(submission.id)
+        except Exception:  # noqa: BLE001 - best effort; the first error matters
+            pass
+        raise
+
+
 def set_submission_status(submission_id: str, status: SubmissionStatus) -> None:
     get_repository().set_submission_status(submission_id, status)
 
@@ -561,13 +584,36 @@ def save_grading_result(result: GradingResult) -> GradingResult:
     return saved
 
 
+def save_grading_results(results: Sequence[GradingResult]) -> None:
+    """Save the first marking of a piece of work, every question or none.
+
+    Saved one at a time, a failure part-way left questions with no mark and no
+    way to add one, and the student was shown the rest as their real mark.
+    """
+    get_repository().save_grading_results(results)
+    for submission_id in {r.submission_id for r in results}:
+        _refresh_submission_status(submission_id)
+
+
 def _refresh_submission_status(submission_id: str) -> None:
     """Keep a submission's status in step with its grading results.
 
     The status is written through the repository rather than assigned on the
     model. Under session state those were the same thing; against a database
     they are not, and assigning would have left the column stale.
+
+    The marks are saved by now. When only this failed, the teacher was told that
+    their decision could not be saved, while the student could already see it. So
+    it is tried twice, and then left until the next mark on the work is saved.
     """
+    for _ in range(2):
+        try:
+            return _write_submission_status(submission_id)
+        except Exception:  # noqa: BLE001 - the marks themselves are safe
+            continue
+
+
+def _write_submission_status(submission_id: str) -> None:
     repository = get_repository()
     submission = repository.get_submission(submission_id)
     if submission is None:

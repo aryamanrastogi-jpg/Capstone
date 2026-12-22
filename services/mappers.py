@@ -66,6 +66,16 @@ def _as_datetime(value: Any) -> datetime:
     return datetime.fromisoformat(text)
 
 
+def _as_timestamptz(when: datetime) -> str:
+    """A time for the database, always with its time zone.
+
+    The app's own clock gives none, and Postgres reads a time without one as
+    UTC. Right on a server that runs on UTC, but with the app running on a
+    laptop in Jakarta, new work was saved as seven hours in the future.
+    """
+    return when.astimezone().isoformat()
+
+
 def _as_date(value: Any) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -185,7 +195,7 @@ def assessment_to_rows(assessment: Assessment) -> Tuple[Row, List[Row]]:
         "topic": assessment.topic,
         "assessment_type": assessment.assessment_type.value,
         "max_marks": assessment.max_marks,
-        "created_at": assessment.created_at.isoformat(),
+        "created_at": _as_timestamptz(assessment.created_at),
         "owner_id": assessment.owner_id,
         "student_created": assessment.student_created,
         "is_shared": assessment.is_shared,
@@ -236,7 +246,7 @@ def submission_to_rows(submission: Submission) -> Tuple[Row, List[Row]]:
         "student_identifier": submission.student_identifier,
         "submission_text": submission.submission_text,
         "uploaded_filename": submission.uploaded_filename,
-        "submitted_at": submission.submitted_at.isoformat(),
+        "submitted_at": _as_timestamptz(submission.submitted_at),
         "status": submission.status.value,
         "student_id": submission.student_id,
         "is_self_study": submission.is_self_study,

@@ -119,16 +119,16 @@ def test_a_saved_mock_uses_no_attempts_but_counts_in_progress(db: FakeSupabase):
 
 def test_a_failed_save_leaves_nothing_behind(db: FakeSupabase, monkeypatch: pytest.MonkeyPatch):
     exam = _handed_in()
-    real_save = service.save_grading_result
+    real_save = service.save_grading_results
     calls = {"n": 0}
 
-    def flaky(result):
+    def flaky(results):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("the database is down")
-        return real_save(result)
+        return real_save(results)
 
-    monkeypatch.setattr(service, "save_grading_result", flaky)
+    monkeypatch.setattr(service, "save_grading_results", flaky)
 
     with pytest.raises(RuntimeError):
         exams.save_to_history(exam, "S-1101", SETS)

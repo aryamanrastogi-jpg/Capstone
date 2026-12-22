@@ -161,12 +161,21 @@ _PER_USER_KEYS = (
 _PER_USER_PREFIXES = (
     "student_upload_extracted",
     "mock_answer_",
+    "mock_exam_topics",
     "answer_",
     "student_split_",
-    "upload_split_",
+    "upload_",
     "hints_",
     "mq_",
     "ca_",
+    "hand_in_",
+    "student_home_",
+    "review_grading_",
+    "study_camp_",
+    "practice_",
+    "my_class_remove",
+    "admin_cancel_code",
+    "admin_demote_who",
 )
 
 

@@ -23,11 +23,18 @@ Responsiveness, in three moves:
 
 from __future__ import annotations
 
+import re
+from collections import Counter
+from contextlib import contextmanager
+from datetime import datetime
 from html import escape
-from typing import Iterable, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+from models import User
+from services import roster_service
 from services import state as store
 from utils import palette
 from utils.config import AI_DISCLAIMER, PRIVACY_NOTICE
@@ -1530,6 +1537,163 @@ def plain(text: str) -> str:
     link on the public Schools page, and "$5 club" would turn into maths.
     """
     return "".join("\\" + ch if ch in _MARKDOWN_SPECIALS else ch for ch in text)
+
+
+# What Markdown misreads in typed maths: stars and dollar signs. Code and real
+# formulas are one match, so they stay whole: `2*3`, $$x^2$$, or $x^2$ told from
+# money the way Pandoc does it, with no space just inside either dollar sign and
+# no digit straight after the second.
+_TYPED = re.compile(
+    r"(?<!\\)(?:(?P<whole>`[^`\n]+`|\$\$.+?\$\$|\$(?=\S)[^$\n]*(?<=\S)\$(?!\d))|\$|\*+)",
+    re.DOTALL,
+)
+
+
+def as_typed(text: str) -> str:
+    """Typed maths, safe for st.markdown and for widget labels.
+
+    Read as Markdown, "Work out 2*3*4" reached the student as "Work out 234",
+    and "$5 and a book costs $8" as a garbled formula. Only those two are
+    protected, so bold text and real formulas still work, and a label (which is
+    also what a screen reader reads out) does not fill up with backslashes the
+    way `plain` would fill it.
+    """
+    opened: list[str] = []  # stars that began bold or italic text, until it ends
+
+    def protect(found: re.Match) -> str:
+        sign, rest = found.group(), text[found.end() :]
+        if found["whole"]:
+            return sign
+        if sign == "$":
+            return "\\$"
+        before = text[: found.start()][-1:]
+        between_digits = before.isdigit() and rest[:1].isdigit()
+        if sign in opened and not (between_digits or (sign == "*" and before.isdigit())):
+            opened.remove(sign)
+            return sign
+        # A word straight after a bracket is bold, not a power: (a)**Find** x.
+        opens_bold = (
+            sign == "**" and before in (")", "]") and re.match(r"[^\W\d_]{2}", rest)
+        )
+        follows_a_term = bool(re.match(r"[\w)\]]", before)) and not opens_bold
+        if follows_a_term and re.match(r"[\w(\[]", rest):
+            return "\\*" * len(sign)  # a times sign: 2*3*4
+        if not follows_a_term and rest[:1].strip():
+            opened.append(sign)
+        return sign
+
+    return _TYPED.sub(protect, text)
+
+
+def distinct_labels(
+    labels: Mapping[Any, str], details: Mapping[Any, str] | None = None
+) -> Dict[Any, str]:
+    """Picker labels that are all different, keyed as they came in.
+
+    Streamlit finds the chosen option by its label. Where two options share one,
+    picking either opens the last of them, so the other "Weekly homework", or
+    the other student called Adi, could never be opened. Labels that repeat get
+    their detail (a date, a class), then their id if they still match. Not a
+    number: that would move to another option when the list changes.
+    """
+    out = dict(labels)
+    for extra in (
+        {key: f" · {detail}" for key, detail in (details or {}).items() if detail},
+        {key: f" ({key})" for key in labels},
+    ):
+        repeats = Counter(out.values())
+        out = {
+            key: label + extra.get(key, "") if repeats[label] > 1 else label
+            for key, label in out.items()
+        }
+    return out
+
+
+def student_labels(teacher_id: str, roster: Sequence[User]) -> Dict[str, str]:
+    """A picker label for each student: two with one name get class, year and school."""
+    names = {s.id: s.display_name for s in roster}
+    if len(set(names.values())) == len(names):
+        return names
+    try:
+        classes = {c.id: c.name for c in roster_service.list_classes(teacher_id)}
+    except Exception:  # noqa: BLE001 - the year and school may still tell them apart
+        classes = {}
+    details = {
+        s.id: [classes.get(s.class_id or ""), s.year_group and f"Year {s.year_group}", s.school]
+        for s in roster
+    }
+    return distinct_labels(
+        names, {key: " · ".join(filter(None, parts)) for key, parts in details.items()}
+    )
+
+
+@contextmanager
+def plain_error(message: str) -> Iterator[None]:
+    """Say that a save failed, and carry on with the page.
+
+    Without it the reader gets Streamlit's error page, with no word on whether
+    their work was saved.
+    """
+    try:
+        yield
+    except Exception:  # noqa: BLE001 - shown plainly, never a traceback
+        st.error(message, icon=":material/error:")
+
+
+def steady_selectbox(
+    label: str, labels: Mapping[str, str], key: str, help: str | None = None
+) -> str:
+    """A picker that stays on the chosen item when the list behind it changes.
+
+    Without a key, Streamlit starts a picker again on its first option as soon
+    as any label changes. Each mark a teacher saved did that ("1/2 reviewed")
+    and threw them back to the first student; a set added while a student was
+    still writing did it too, and Hand in then lost everything they had typed.
+    """
+    options = list(labels)
+    shown = tuple(labels.items())
+    memory = st.session_state.get(key, {"shown": shown, "turn": 0, "chosen": None})
+    # What the picker holds now: a choice made at the very moment the list
+    # changed counts too. On coming back to the page, what it held last.
+    last = st.session_state.get(f"{key}_{memory['turn']}", memory["chosen"])
+    # A changed label means a new widget, and never one used before: an old one
+    # goes on showing the old label, or comes back with a choice made earlier.
+    turn = memory["turn"] + (memory["shown"] != shown)
+    chosen = st.selectbox(
+        label,
+        options=options,
+        index=options.index(last) if last in options else 0,
+        format_func=labels.__getitem__,
+        key=f"{key}_{turn}",
+        help=help,
+    )
+    st.session_state[key] = {"shown": shown, "turn": turn, "chosen": chosen}
+    return chosen
+
+
+def gone_choice(labels: Mapping[str, str], key: str) -> Optional[str]:
+    """The item picked in `steady_selectbox`, if it has left the list since then.
+
+    Ask before drawing the picker: it then starts on the first item, and a
+    button pressed at that moment was meant for the one that is gone.
+    """
+    chosen = st.session_state.get(key, {}).get("chosen")
+    return None if chosen in labels else chosen
+
+
+def local_time(when: datetime) -> datetime:
+    """A stored time in the reader's own time zone, as their browser gives it.
+
+    The database keeps UTC. Shown as it was, work handed in at 6 in the morning
+    in Jakarta said the day before. Demo times have no zone and stay as they are.
+    """
+    zone = st.context.timezone
+    if when.tzinfo is None or not zone:
+        return when
+    try:
+        return when.astimezone(ZoneInfo(zone))
+    except (KeyError, ValueError, OSError):  # a zone this server does not know
+        return when
 
 
 def privacy_notice() -> None:

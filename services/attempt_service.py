@@ -104,6 +104,27 @@ def is_flagged(result: GradingResult) -> bool:
     return result.review_status == ReviewStatus.FLAGGED
 
 
+def is_marked(results: Sequence[GradingResult]) -> bool:
+    """The teacher has settled every question.
+
+    Until then, work a student handed in shows them no score: an AI suggestion
+    nobody has checked yet is not a mark.
+    """
+    return bool(results) and all(r.is_finalised for r in results)
+
+
+def in_question_order(
+    assessment: Assessment, results: Iterable[GradingResult]
+) -> List[GradingResult]:
+    """Results in the order of the set's questions.
+
+    The database hands them back in the order of the questions' random ids, so
+    a page could show Q1, Q3, Q2. A result whose question is gone comes last.
+    """
+    position = {q.id: index for index, q in enumerate(assessment.questions)}
+    return sorted(results, key=lambda r: position.get(r.question_id, len(position)))
+
+
 def _fraction(result: GradingResult) -> float:
     """The share of the marks a result earned, out of the marks it was given on.
 
