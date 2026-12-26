@@ -20,6 +20,7 @@ from contextlib import suppress
 import streamlit as st
 from pydantic import ValidationError as PydanticValidationError
 
+from components.ai_limit import ai_limit_note
 from components.answer_split import split_answer_editor
 from components.attempts import attempt_comparison
 from components.guidance import guidance_list
@@ -45,6 +46,8 @@ from services import document_service
 from services import hint_service
 from services import state as store
 from services import study_camp_service as camps
+from services.ai_grading_service import AI_LIMIT, ai_problem
+from services.ai_usage_service import LIMIT_MESSAGE
 from services.grading_service import grade_submission_outcomes, student_safe_view
 from utils.config import ALLOWED_UPLOAD_EXTENSIONS, MAX_UPLOAD_BYTES
 
@@ -93,7 +96,10 @@ page_header(
 _flash = st.session_state.pop(FLASH_KEY, None)
 if _flash:
     st.success(_flash, icon=":material/check_circle:")
-if st.session_state.pop(AI_BUSY_KEY, False):
+_ai_problem = st.session_state.pop(AI_BUSY_KEY, "")
+if _ai_problem == AI_LIMIT:
+    st.warning(LIMIT_MESSAGE, icon=":material/hourglass_top:")
+elif _ai_problem:
     st.warning(
         "The AI marker was busy (it has a free daily limit), so the simpler "
         "built-in marker made this estimate - it is rougher than usual. Add your "
@@ -139,7 +145,7 @@ def _mark(work: Submission, work_set: Assessment) -> None:
         service.save_grading_results([o.result for o in outcomes])
     st.session_state.pop(EXTRACTED_KEY, None)
     st.session_state[FLASH_KEY] = "Added. Your estimate is below."
-    st.session_state[AI_BUSY_KEY] = any(o.ai_was_unavailable for o in outcomes)
+    st.session_state[AI_BUSY_KEY] = ai_problem(outcomes)
 
 
 # The latest self-study has no marks when its marking was cut short: another click
@@ -800,6 +806,9 @@ if len(attempts) > 1:
 
     if not shown:
         st.caption("Nothing to compare yet — every question so far has one attempt.")
+    # The hints above may just have used the last AI call of the day.
+    if _ai_problem != AI_LIMIT:  # already said at the top
+        ai_limit_note()
 
     st.divider()
 

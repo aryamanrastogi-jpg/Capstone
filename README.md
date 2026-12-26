@@ -168,6 +168,7 @@ moves to a different framework, the services come across unchanged.
 │   ├── grading_service.py      # rule-based grader, teacher decisions, student-safe view
 │   ├── grading_prompt.py       # versioned AI grading prompt
 │   ├── ai_grading_service.py   # AI provider slot, output validation, fallback
+│   ├── ai_usage_service.py     # daily AI limit per account: books every call first
 │   ├── gemini_provider.py      # Google Gemini as a GradingModel for AI grading
 │   ├── llm_service.py          # shared plumbing for the AI hints and practice
 │   ├── grading_evaluation.py   # accuracy metrics against teacher marks
@@ -202,7 +203,7 @@ moves to a different framework, the services come across unchanged.
 ├── docs/                       # deployment, metrics, testing plan, presentation
 ├── scripts/evaluate_grading.py # grading accuracy report
 ├── utils/                      # config and validation
-├── tests/                      # 1129 pytest tests
+├── tests/                      # 1170 pytest tests
 ├── CODE_WALKTHROUGH.md         # guided tour of the codebase
 └── README.md
 ```
@@ -309,6 +310,9 @@ LLM_MODEL=gemini:gemini-3.8-flash
   before). If a call fails, is rate-limited or returns output that breaks the
   rules, that answer is marked by the rule-based grader instead, and the page
   says the AI was busy.
+- AI calls are counted per account per day in the database (migration 016;
+  the limits are in the table `ai_daily_limits`). Over the limit, or if the
+  count cannot be reached, the built-in marker and templates take over.
 - The same key also has Gemini write the hints (approach guidance and the
   step-by-step hint ladder) and the practice questions, aimed at the questions
   a student lost marks on. Each falls back to its built-in templates in the
@@ -329,7 +333,7 @@ python -m pytest
 python -m pytest -v
 ```
 
-1129 tests, covering:
+1170 tests, covering:
 
 - **Score integrity** — negative scores and scores above the maximum are rejected;
   confidence stays within 0–1; assessment totals derive from the questions

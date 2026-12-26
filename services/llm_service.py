@@ -13,6 +13,9 @@ default), and follow the same contract:
     tier is rate-limited, so each distinct request is sent once per process.
     Only successes are cached, so a rate-limited call is retried next time.
 
+Each call is counted against the account's daily limit by the model itself
+(services/ai_usage_service.py), so nothing here needs to.
+
 No provider SDK is imported here; `ai_grading_service` owns the registry.
 """
 
@@ -52,6 +55,7 @@ def ai_enabled(settings: Optional[Settings] = None) -> bool:
 def ask_json(model, system: str, user: str) -> Optional[dict]:
     """One model call parsed as a JSON object, or None on any failure."""
     from services.ai_grading_service import AIOutputError, _extract_json
+    from services.ai_usage_service import reply_was_unusable
 
     try:
         raw = model.complete(system, user)
@@ -60,6 +64,7 @@ def ask_json(model, system: str, user: str) -> Optional[dict]:
     try:
         return _extract_json(raw)
     except AIOutputError:
+        reply_was_unusable(model, system, user)
         return None
 
 

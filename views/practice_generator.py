@@ -17,6 +17,7 @@ import hashlib
 
 import streamlit as st
 
+from components.ai_limit import ai_limit_note, topic_error
 from components.layout import (
     as_typed,
     hint_note,
@@ -213,6 +214,7 @@ if mode == FROM_RESULTS:
         )
         with st.spinner("Writing practice questions..."):
             plan = targeted.generate_targeted_practice(frame, total=int(count), whose=whose)
+        ai_limit_note()
 
         with st.expander("What the results show"):
             st.dataframe(
@@ -318,8 +320,9 @@ else:
                     count=request["count"],
                 )
         except ValueError as exc:
-            st.error(str(exc), icon=":material/error:")
+            topic_error(exc, request["topic"])
         else:
+            ai_limit_note()
             st.header(
                 f"{len(questions)} practice question{'s' if len(questions) != 1 else ''} · {request['topic']} · "
                 f"{request['difficulty']}"

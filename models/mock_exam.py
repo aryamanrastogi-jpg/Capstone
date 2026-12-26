@@ -51,6 +51,7 @@ class MockExam(BaseModel):
     results: List[GradingResult] = Field(default_factory=list)
     # True when the AI could not mark and the rule-based grader stood in.
     ai_unavailable: bool = False
+    ai_limit_reached: bool = False  # ...because the student's AI calls for today are used up
     # True when the AI marked at least one question. False means the built-in
     # checker made every score (no AI configured, a blank paper, or the AI down),
     # which the result page must say rather than call them "AI estimates".

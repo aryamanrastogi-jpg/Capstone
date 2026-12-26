@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from components import charts
+from components.ai_limit import ai_limit_note, topic_error
 from components.layout import (
     as_typed,
     empty_state,
@@ -182,7 +183,7 @@ if camp is None:
                     started_on=local_time(datetime.now().astimezone()).date(),
                 )
         except ValueError as exc:
-            st.error(str(exc), icon=":material/error:")
+            topic_error(exc, getattr(exc, "topic", "this topic"))
         else:
             with plain_error(SAVE_FAILED):
                 service.save_study_camp(new_camp)
@@ -195,6 +196,7 @@ if camp is None:
 # Active camp
 # ---------------------------------------------------------------------------
 summary = camps.progress_summary(camp)
+ai_limit_note()
 
 head_a, head_b = st.columns([3, 1])
 with head_a:

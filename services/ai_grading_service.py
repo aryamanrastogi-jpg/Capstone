@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from models import ErrorItem, GradingResult, Question
 from models.ai_grading import AIGradingOutput
 from services import grading_service
+from services.ai_usage_service import AILimitReached, MeteredModel, reply_was_unusable
 from services.grading_prompt import PROMPT_VERSION, build_grading_prompt
 from utils.config import Settings, get_settings
 
@@ -88,11 +89,14 @@ def get_grading_model(settings: Optional[Settings] = None) -> Optional[GradingMo
     Needs all three: an API key, an LLM_MODEL of the form "provider:model",
     and a registered factory for that provider. Anything less returns None so
     the caller falls back to the rule-based grader rather than failing.
+
+    The app gets every model from here, so this is where it is wrapped to count
+    each call against the account's daily limit (services/ai_usage_service.py).
     """
     settings = settings or get_settings()
     if not settings.llm_api_key or not settings.llm_model:
         return None
-    # The sample-data experience is public and has no per-user quota. Never
+    # The sample-data experience is public, so its calls cannot be counted. Never
     # spend the operator's Gemini key on an unauthenticated visitor.
     if not _has_authenticated_user():
         return None
@@ -100,7 +104,7 @@ def get_grading_model(settings: Optional[Settings] = None) -> Optional[GradingMo
     factory = _PROVIDERS.get(provider.strip().lower())
     if factory is None:
         return None
-    return factory(settings)
+    return MeteredModel(factory(settings))
 
 
 def _gemini_factory(settings: Settings) -> GradingModel:
@@ -277,6 +281,7 @@ def parse_ai_output(
 # The two fallbacks that are not the AI letting anyone down.
 NO_PROVIDER_REASON = "No AI provider is configured."
 BLANK_ANSWER_REASON = "Blank answer - marked without the AI."
+LIMIT_REASON = "This account has used its AI calls for today."
 
 
 @dataclass(frozen=True)
@@ -302,6 +307,18 @@ class AIGradingOutcome:
             NO_PROVIDER_REASON,
             BLANK_ANSWER_REASON,
         )
+
+
+# Why the AI did not mark something, for the page to put into words.
+AI_BUSY = "busy"
+AI_LIMIT = "limit"
+
+
+def ai_problem(outcomes: Sequence[AIGradingOutcome]) -> str:
+    """AI_LIMIT, AI_BUSY, or "" when the AI let nobody down."""
+    if any(o.fallback_reason == LIMIT_REASON for o in outcomes):
+        return AI_LIMIT
+    return AI_BUSY if any(o.ai_was_unavailable for o in outcomes) else ""
 
 
 def grade_with_ai(
@@ -341,6 +358,8 @@ def grade_with_ai(
     prompt = build_grading_prompt(question, student_answer)  # raises without a model answer
     try:
         raw = model.complete(prompt.system, prompt.user)
+    except AILimitReached:
+        return _fallback(question, student_answer, submission_id, LIMIT_REASON)
     except Exception as exc:  # provider failures must never break grading
         # Only the exception type: provider messages can echo request details.
         return _fallback(
@@ -351,6 +370,7 @@ def grade_with_ai(
     try:
         result = parse_ai_output(raw, question, student_answer, submission_id)
     except AIOutputError as exc:
+        reply_was_unusable(model, prompt.system, prompt.user)
         return _fallback(question, student_answer, submission_id, str(exc))
 
     return AIGradingOutcome(
@@ -373,6 +393,8 @@ def _fallback(
 
 
 __all__ = [
+    "AI_BUSY",
+    "AI_LIMIT",
     "AIGradingOutcome",
     "AIOutputError",
     "FakeGradingModel",
@@ -380,6 +402,7 @@ __all__ = [
     "PATH_AI",
     "PATH_RULE_BASED",
     "PROMPT_VERSION",
+    "ai_problem",
     "describe_grading_engine",
     "grading_engine_note",
     "get_grading_model",

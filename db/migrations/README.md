@@ -33,6 +33,8 @@ in `db/setup_all.sql` too, and `db/policies.sql` carries the same guards.
 
 `015` (hand-in hardening: no grading rows written by students on handed-in work, no withdrawing it once marking starts, one open hand-in per set, server-set attempt and date, answers only for the set's own questions) runs after `014`, on its own; it is in `db/setup_all.sql` too, and `db/policies.sql` carries the same definitions.
 
+`016` (a daily limit on AI calls per account) runs after `015`, on its own, and BEFORE the app code that uses it is deployed: without it the app makes no AI calls. The numbers are in the table `ai_daily_limits` (student 300, teacher 800); change them there, no redeploy needed. It is in `db/setup_all.sql` too.
+
 `013` (several named classes per teacher, schools, and the student's view of
 their class) runs after `012`, on its own, and BEFORE the app code that uses it
 is deployed. It moves existing class codes and students into a "My class" per
@@ -62,6 +64,7 @@ with an upsert.
 | `013_classes_and_schools.sql` | `classes` (a teacher's named classes, each with its own code via `class_invites.class_id`), `profiles.class_id` and `profiles.school`, school and year group taken from the sign-up metadata, `my_class()` (a student's class and teacher by name), `list_schools()` (teachers' schools, callable signed out), `rotate_class_code(p_class_id)`; every function that moves or promotes a user now clears or sets `class_id` too, and `join_class` keeps 008's rate limit |
 | `014_hand_in_teacher_work.sql` | A student may insert non-self-study work, as `pending`, for a live set owned by their current teacher (`app_is_my_teachers_set`), with its answers added once before any marking (`app_submission_has_results`); it goes to the teacher's Review queue. Same guards in `db/policies.sql` |
 | `015_hand_in_hardening.sql` | Handed-in work: students write grading rows only on their own self-study work, cannot withdraw handed-in work once a grading row exists, have one open hand-in per set with the attempt number, date and teacher mark set by the server, and answer only questions of the submission's own set (`app_question_in_set`) |
+| `016_ai_daily_limits.sql` | `ai_daily_limits` (calls per day, per role), `ai_usage` (today's count per account, closed to app users) and `book_ai_call()`, which the app calls before every AI call |
 
 ## Checking what you have applied
 

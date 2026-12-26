@@ -321,7 +321,7 @@ class TestRegistry:
         ai.register_provider("FakeProv", factory)
         settings = Settings(llm_api_key="k", llm_model="fakeprov:model-x")
         model = ai.get_grading_model(settings)
-        assert isinstance(model, ai.FakeGradingModel)
+        assert isinstance(model.wrapped, ai.FakeGradingModel)
         assert isinstance(model, ai.GradingModel)
         assert seen["settings"] is settings
         assert "fakeprov" in ai.registered_providers()
@@ -355,9 +355,12 @@ class TestGradeWithAI:
         assert system == SYSTEM_PROMPT and STUDENT_ANSWER in user
 
     def test_configured_provider_is_picked_up_from_settings(self, question, monkeypatch):
-        from services import auth_service
+        from services import ai_usage_service, auth_service
 
         monkeypatch.setattr(auth_service, "is_signed_in", lambda: True)
+        # Counting has its own tests (test_ai_daily_limit.py).
+        monkeypatch.setattr(ai_usage_service, "_account", lambda: (None, "user-1"))
+        monkeypatch.setattr(ai_usage_service, "_book", lambda client, account: None)
         ai.register_provider("fakeprov", lambda s: ai.FakeGradingModel([_raw()]))
         try:
             outcome = ai.grade_with_ai(

@@ -21,6 +21,7 @@ from models import Assessment, GradingResult, Question
 from models.mock_exam import MockExam, MockExamItem
 from models.submission import MOCK_EXAM_SOURCE
 from services import assessment_service, grading_service
+from services.ai_grading_service import AI_LIMIT, ai_problem
 from services.study_camp_service import baseline_for
 
 DEFAULT_QUESTION_COUNT = 5
@@ -182,7 +183,9 @@ def submit_exam(
         for item in exam.items
     ]
     exam.results = [outcome.result for outcome in outcomes]
-    exam.ai_unavailable = any(outcome.ai_was_unavailable for outcome in outcomes)
+    problem = ai_problem(outcomes)
+    exam.ai_unavailable = bool(problem)
+    exam.ai_limit_reached = problem == AI_LIMIT
     exam.ai_marked = any(outcome.used_ai for outcome in outcomes)
     exam.submitted_at = now
     return exam

@@ -23,6 +23,7 @@ from services import assessment_service as service
 from services import mock_exam_service as exams
 from services import state as store
 from services import study_camp_service as camps
+from services.ai_usage_service import LIMIT_MESSAGE
 from utils import palette
 
 TEAL = palette.PRIMARY
@@ -271,7 +272,9 @@ else:
     if st.button("Save it now", key=f"mock_save_{exam.id}"):
         _save_to_history(exam)
         st.rerun()
-if exam.ai_unavailable:
+if exam.ai_limit_reached:
+    st.warning(LIMIT_MESSAGE, icon=":material/hourglass_top:")
+elif exam.ai_unavailable:
     st.warning(
         "The AI marker was busy (it has a free daily limit), so the simpler "
         "built-in marker made these estimates - they are rougher than usual.",

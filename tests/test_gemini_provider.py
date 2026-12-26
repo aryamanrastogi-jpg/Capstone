@@ -100,7 +100,7 @@ class TestGeminiThroughPipeline:
         monkeypatch.setattr(auth_service, "is_signed_in", lambda: True)
         monkeypatch.setattr(gemini_provider, "_client", lambda key: object())
         model = ai.get_grading_model(Settings(llm_api_key="k", llm_model="gemini:gemini-2.5-flash"))
-        assert isinstance(model, GeminiGradingModel)
+        assert isinstance(model.wrapped, GeminiGradingModel)
 
     def test_valid_output_is_an_ai_grade(self, question):
         outcome = ai.grade_with_ai(question, STUDENT_ANSWER, "sub_1", model=_model(_good_json()))

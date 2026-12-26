@@ -28,9 +28,9 @@ Open **supabase.com -> your project -> SQL Editor -> New query**. For each file 
 ### A3. Migrations, in this order
 
 Run migration 008 in the Supabase SQL editor before deploying the code in this
-repository, and the same for every later one up to 014: the app now reads
-tables and functions from 012, 013 and 014 (teacher accounts made on the Admin page,
-named classes, schools). Existing deployments apply whichever of these they
+repository, and the same for every later one up to 016: the app now reads
+tables and functions from 012, 013, 014 and 016 (teacher accounts made on the Admin page,
+named classes, schools, the daily AI limit). Existing deployments apply whichever of these they
 have not had yet, in order. Each file is one transaction, so a failure applies
 nothing.
 
@@ -50,6 +50,8 @@ nothing.
 | 12 | `db/migrations/012_admin_create_teacher.sql` | `admin_make_teacher`: the Admin page creates teacher accounts directly |
 | 13 | `db/migrations/013_classes_and_schools.sql` | Named classes (several per teacher, each with its own code), `profiles.school`, school and year group at sign-up, `my_class()` and `list_schools()`. Existing codes and students move into a "My class" per teacher |
 | 14 | `db/migrations/014_hand_in_teacher_work.sql` | Students hand in work their teacher set from My Work (unmarked, answers frozen); the teacher marks it on Review Grading |
+| 15 | `db/migrations/015_hand_in_hardening.sql` | Closes the ways a student could change the marks, date or attempt number of handed-in work |
+| 16 | `db/migrations/016_ai_daily_limits.sql` | A daily limit on AI calls per account. Without it the app makes no AI calls |
 
 Quick check of what a project has, with the publishable key only (no data is
 read): calling `/rest/v1/rpc/admin_make_teacher` or `/rest/v1/rpc/my_class`
@@ -64,7 +66,7 @@ Before step 7, run `db/policies.sql` once to install the helpers used by those m
 
 Run each query in the SQL editor and compare with the expected result.
 
-**Tables and RLS** - expect `profiles, assessments, questions, submissions, submission_answers, grading_results, study_camps, study_sessions, class_invites, class_join_attempt_windows, teacher_invites`, all with `rowsecurity = true`:
+**Tables and RLS** - expect `profiles, assessments, questions, submissions, submission_answers, grading_results, study_camps, study_sessions, class_invites, class_join_attempt_windows, teacher_invites, ai_daily_limits, ai_usage`, all with `rowsecurity = true`:
 ```sql
 select tablename, rowsecurity
   from pg_tables
@@ -181,6 +183,7 @@ SUPABASE_SERVICE_ROLE_KEY = "<service_role / secret key>"
 
 - Keys must be at **root level** - no `[supabase]` section header. Community Cloud exposes root-level secrets as environment variables, and `utils/config.py` reads everything with `os.getenv`. Keys inside a `[section]` are not exported as environment variables, so the app would not see them.
 - `LLM_API_KEY` / `LLM_MODEL` turn on AI grading with Google Gemini (free tier works). Leave them empty and grading stays rule-based. The free tier is rate-limited; an answer that hits the limit is marked by the rule-based grader instead, and the page says so. Use a current model id: Google now serves the 2.5 models only to projects that used them before, so a newer key set to `gemini-2.5-flash` gets every call refused.
+- Each account has a daily limit on AI calls (one question marked, one new hint on a missed question, one page of approach hints, or practice questions for one topic or one day of a study camp, is one call; a ten-question set tried three times with everything wrong takes about 50): 300 for a student, 800 for a teacher. To change it, no redeploy needed: `update public.ai_daily_limits set calls_per_day = 500 where role = 'student';` in the SQL editor. Over the limit the built-in marker and templates take over until midnight UTC. A call that Google answers with "busy" can be tried up to three times, and still counts as one. The limit is per account, not for the whole class, so also set a spending limit at Google if the key is on a paid plan.
 - `ADMIN_PASSKEY` + `SUPABASE_SERVICE_ROLE_KEY` switch on the Admin page (`/admin`; nothing links to it, so share the address privately). Anyone with the passkey gets full admin, so generate it (`python -c "import secrets; print(secrets.token_urlsafe(24))"`) and rotate it if it might have leaked. Leave both out and admin stays off. The service key is used by the Admin page only, after the passkey checks out; never put it anywhere but these secrets.
 - To change secrets later: app menu (three dots) -> **Settings -> Secrets**. The app restarts on save.
 

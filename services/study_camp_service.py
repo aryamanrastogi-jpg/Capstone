@@ -183,10 +183,12 @@ def build_camp(
             )
         except ValueError:
             # A topic only the AI can write for, and the AI did not answer.
-            raise ValueError(
+            error = ValueError(
                 f"No practice questions could be written for {topic} just now. Try "
                 "again in a minute, or pick a different topic."
-            ) from None
+            )
+            error.topic = topic  # type: ignore[attr-defined]
+            raise error from None
         sessions.append(
             StudySession(
                 day=day,

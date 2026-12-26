@@ -27,15 +27,17 @@ for _name in _LIVE_SERVICE_VARS:
 
 @pytest.fixture(autouse=True)
 def _fresh_settings():
-    from services import llm_service, school_service
+    from services import ai_usage_service, llm_service, school_service
     from utils.config import get_settings
 
     get_settings.cache_clear()
     llm_service.clear_cache()
+    ai_usage_service.clear_memory()
     school_service.clear_cache()
     yield
     get_settings.cache_clear()
     llm_service.clear_cache()
+    ai_usage_service.clear_memory()
     school_service.clear_cache()
 
 

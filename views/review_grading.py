@@ -33,7 +33,8 @@ from models import GradingResult, ReviewStatus, Submission
 from services import assessment_service as service
 from services import attempt_service
 from services import state as store
-from services.ai_grading_service import grading_engine_note
+from services.ai_grading_service import AI_LIMIT, ai_problem, grading_engine_note
+from services.ai_usage_service import LIMIT_MESSAGE
 from services.grading_service import apply_teacher_decision, grade_submission_outcomes
 
 # Set when the last grading ran without the AI; shown once after the rerun.
@@ -221,7 +222,13 @@ if assessment is None:
 results = attempt_service.in_question_order(
     assessment, service.list_grading_results(submission.id)
 )
-if st.session_state.pop(AI_BUSY_KEY, False):
+_ai_problem = st.session_state.pop(AI_BUSY_KEY, "")
+if _ai_problem == AI_LIMIT:
+    st.warning(
+        f"{LIMIT_MESSAGE} Check these suggestions with extra care.",
+        icon=":material/hourglass_top:",
+    )
+elif _ai_problem:
     st.warning(
         "The AI marker was unavailable (busy, or over its free daily limit), so "
         "the built-in checker made these suggestions. Check them with extra care.",
@@ -246,7 +253,7 @@ if not results:
                 icon=":material/error:",
             )
         else:
-            st.session_state[AI_BUSY_KEY] = any(o.ai_was_unavailable for o in outcomes)
+            st.session_state[AI_BUSY_KEY] = ai_problem(outcomes)
             st.rerun()
     st.stop()
 

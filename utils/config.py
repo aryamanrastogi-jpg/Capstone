@@ -67,14 +67,16 @@ PRIVACY_DETAILS = (
     "and the question (never your name or email) is sent to Google's Gemini "
     "service to be marked. If you ask the AI to find the questions in a file "
     "you upload, that file's text is sent the same way. On Gemini's free tier, "
-    "Google may use that text to improve its products.",
+    "Google may use that text to improve its products. We count how many AI "
+    "calls each account makes in a day, to share them fairly.",
     "**Deleting it.** Profile > Delete account removes your account, photo, "
     "profile and survey answers. A teacher's assessment is retained in an "
     "archived state when a student has submitted work to it, so that "
     "student's history remains. Your "
     "unused assessments are deleted. A student's own saved work is deleted, "
     "except a shared set used by another student, which is archived for that "
-    "student's history. This cannot be undone.",
+    "student's history. The day's count of AI calls stays, under a scrambled "
+    "form of your email, until the AI is next used on a later day. This cannot be undone.",
     "**The demo.** Exploring the demo creates no account and stores nothing "
     "once you close the tab.",
 )

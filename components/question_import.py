@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List
 
 import streamlit as st
 
-from services import document_service, llm_service
+from services import ai_usage_service, document_service, llm_service
 from services import question_import as importer
 from utils.config import ALLOWED_UPLOAD_EXTENSIONS, MAX_UPLOAD_BYTES
 
@@ -160,7 +160,9 @@ def _read_with_ai(keys: Dict[str, str], text: str) -> None:
     result = importer.ai_import_questions(text)
     if result is None:
         st.session_state[keys["error"]] = (
-            "The AI could not read the file just now (it may be busy). The plain "
+            f"{ai_usage_service.LIMIT_MESSAGE} The plain reading is still below."
+            if ai_usage_service.limit_reached()
+            else "The AI could not read the file just now (it may be busy). The plain "
             "reading is still below - try the AI again in a minute."
         )
         return

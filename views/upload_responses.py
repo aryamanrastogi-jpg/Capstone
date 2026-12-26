@@ -21,6 +21,8 @@ from components.navigation import goto
 from services import assessment_service as service
 from services import document_service
 from services import state as store
+from services.ai_grading_service import AI_LIMIT, ai_problem
+from services.ai_usage_service import LIMIT_MESSAGE
 from services.attempt_service import attempts_for
 from services.grading_service import grade_submission_outcomes
 from utils.config import ALLOWED_UPLOAD_EXTENSIONS, MAX_UPLOAD_BYTES
@@ -294,7 +296,13 @@ if st.button("Confirm submission", type="primary"):
                         )
                         service.save_grading_results([o.result for o in outcomes])
                     graded = True
-                    if any(o.ai_was_unavailable for o in outcomes):
+                    problem = ai_problem(outcomes)
+                    if problem == AI_LIMIT:
+                        st.warning(
+                            f"{LIMIT_MESSAGE} Check these suggestions with extra care.",
+                            icon=":material/hourglass_top:",
+                        )
+                    elif problem:
                         st.warning(
                             "The AI marker was unavailable (busy, or over its free "
                             "daily limit), so the built-in checker made these "

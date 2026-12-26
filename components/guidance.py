@@ -10,6 +10,7 @@ from typing import Sequence
 
 import streamlit as st
 
+from components.ai_limit import ai_limit_note
 from components.layout import as_typed, hint_note
 from models.guidance import Guidance
 
@@ -41,6 +42,7 @@ def guidance_list(items: Sequence[Guidance], numbers: Sequence[int] | None = Non
     `numbers` are the questions' real numbers in their set. A re-attempt
     covers only what is outstanding, and its Q3 must not be labelled Q1.
     """
+    ai_limit_note()
     for index, guidance in enumerate(items):
         with st.container(border=True):
             number = numbers[index] if numbers and index < len(numbers) else index + 1
